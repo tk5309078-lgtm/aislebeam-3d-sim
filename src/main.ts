@@ -17,6 +17,7 @@ import { TelemetryWatchdog, type ActiveFault, type AlertLogEntry, type Evaluated
 import { exportHeatmapCsv, HeatmapLayer, METRIC_DEFAULTS } from './scene/heatmapLayer';
 import { WarehouseSceneManager } from './scene/warehouseScene';
 import { drawPolarPatternChart, drawSinrCdfChart } from './ui/charts';
+import { AiChatbotController } from './ui/chatbot';
 import { CanvasVideoRecorder, showToast } from './ui/toast';
 import type {
   AntennaNode,
@@ -1236,6 +1237,7 @@ rngSpeed.addEventListener('input', () => {
 // 10b. Live IoT Firebase Bridge + 500ms Watchdog + Alert Banner
 let iotActive = false;
 let latestLiveBeamIndices = new Set<number>();
+let latestEvaluatedRobots: EvaluatedRobot[] = [];
 
 const alertBannerEl = document.getElementById('alertBanner')!;
 const alertBannerTextEl = document.getElementById('alertBannerText')!;
@@ -1257,6 +1259,7 @@ function renderLiveTelemetryUI(
   activeFaults: ActiveFault[],
   alertHist: AlertLogEntry[]
 ): void {
+  latestEvaluatedRobots = evaluated;
   agvMgr.setLiveTelemetry(iotActive, evaluated);
 
   // 1. Instant Red Alert Banner
@@ -1423,6 +1426,35 @@ document.getElementById('btnFaultTimeout')!.addEventListener('click', () => {
   firebaseModal.classList.add('hidden');
 });
 document.getElementById('btnClearAlerts')!.addEventListener('click', () => watchdog.clearHistory());
+
+// 10c. Khởi tạo AI Chatbot Co-Pilot tích hợp Gemini + điều khiển 3D trực tiếp
+new AiChatbotController(
+  () => ({
+    project,
+    currentSim,
+    snapA,
+    snapB,
+    iotActive,
+    liveRobots: latestEvaluatedRobots,
+  }),
+  {
+    switchScenario: (sc) => switchScenario(sc),
+    setAntennaMode: (m) => setAntennaMode(m),
+    runQuickAB: () => document.getElementById('btnQuickAB')!.click(),
+    setCameraPreset: (name) => setCameraPreset(name),
+    toggleAutoOrbit: (on) => {
+      if (on === undefined || on !== autoOrbit) btnAutoOrbit.click();
+    },
+    toggleFollowAgv: (on) => {
+      if (on === undefined || on !== followAgv) btnFollowAgv.click();
+    },
+    toggleLiveIot: (on) => {
+      if (on === true && !iotActive) startLiveIot('demo');
+      else if (on === false && iotActive) stopLiveIot();
+    },
+    injectFault: () => document.getElementById('btnTestFault')!.click(),
+  }
+);
 
 // Keyboard shortcuts
 window.addEventListener('keydown', (e) => {

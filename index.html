@@ -82,6 +82,7 @@
 
     <!-- File, Video & Cinema -->
     <div class="toolbar-group">
+      <button class="tool-btn ai-chat-btn" id="btnOpenAiChat" title="Mở Trợ lý AI AisleBeam5G (Gemini)">🤖 Trợ lý AI</button>
       <button class="tool-btn live-iot-btn" id="btnLiveIot" title="Kết nối Firebase Realtime Database / Chế độ giám sát Robot Live">☁️ Live IoT</button>
       <button class="tool-btn" id="btnAutoOrbit" title="Tự quay camera mượt mà quanh mô hình">🎥 Tự quay</button>
       <button class="tool-btn" id="btnFollowAgv" title="Camera bám theo AGV/AMR/Xe #1">🤖 Theo xe</button>
@@ -337,6 +338,53 @@
       </div>
     </div>
   </div>
+
+  <!-- Nút mở nhanh Trợ lý AI (FAB góc dưới phải) -->
+  <button id="btnAiFab" class="ai-fab" title="Mở Trợ lý AI AisleBeam5G">🤖</button>
+
+  <!-- Drawer Chatbot AI AisleBeam5G -->
+  <section id="aiChatDrawer" class="ai-drawer hidden">
+    <div class="ai-drawer-header">
+      <div>
+        <div class="ai-drawer-title">🤖 Trợ lý AI · AisleBeam5G</div>
+        <div id="aiChatStatus" class="ai-drawer-sub mono">Trạm Gemini nhóm (miễn phí)</div>
+      </div>
+      <div style="display:flex;gap:4px">
+        <button id="btnAiSettings" class="mini-btn" title="Cài đặt model / API Key riêng">⚙︎</button>
+        <button id="btnAiClear" class="mini-btn" title="Cuộc trò chuyện mới">🗑</button>
+        <button id="btnCloseAiChat" class="mini-btn" title="Đóng">✕</button>
+      </div>
+    </div>
+
+    <div id="aiChatSettings" class="ai-settings hidden">
+      <div class="prop-field">
+        <label>Model Gemini</label>
+        <select id="selAiModel" class="mini-select">
+          <option value="gemini-2.5-flash" selected>gemini-2.5-flash (khuyên dùng)</option>
+          <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+        </select>
+      </div>
+      <div class="prop-field">
+        <label>Gemini API Key riêng (để trống = dùng trạm miễn phí của nhóm)</label>
+        <input id="inpAiKey" type="password" placeholder="AIza... (tuỳ chọn)" />
+      </div>
+      <button id="btnAiSaveCfg" class="primary-btn" style="margin-top:4px;width:100%">Lưu cấu hình</button>
+    </div>
+
+    <div class="ai-quick-chips">
+      <button class="chip-btn" data-ai-prompt="Phân tích bảng KPI hiện tại và đánh giá xem đã đạt chuẩn chưa?">📊 Phân tích KPI</button>
+      <button class="chip-btn" data-ai-prompt="Chạy so sánh A/B giữa AisleBeam và đối chứng rồi nhận xét">⚡ So sánh A/B</button>
+      <button class="chip-btn" data-ai-prompt="Chuyển sang phân xưởng và giải thích cách đặt 4 AisleBeam ở cột giữa">🏭 Phân xưởng</button>
+      <button class="chip-btn" data-ai-prompt="Giải thích ngắn gọn vai trò của ma trận Butler 8x8 và Taper B">📡 Butler &amp; Taper B</button>
+    </div>
+
+    <div id="aiChatMessages" class="ai-messages"></div>
+
+    <div class="ai-input-row">
+      <input id="aiChatInput" type="text" placeholder="Hỏi AI về RF, KPI, hoặc ra lệnh (VD: chuyển sang cảng)…" />
+      <button id="aiChatSend" class="primary-btn">Gửi</button>
+    </div>
+  </section>
 
   <!-- Nút khôi phục UI khi đang ở chế độ trình chiếu sạch (phím H) -->
   <button id="btnRestoreUi" class="restore-ui-pill hidden">👁 Hiện giao diện (H)</button>
