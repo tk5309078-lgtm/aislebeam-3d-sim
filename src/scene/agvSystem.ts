@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { physToThree } from '../config';
 import { BUTLER_ANGLES_DEG } from '../rf/pattern';
+import type { EvaluatedRobot } from '../iot/watchdog';
 import type { AntennaNode, ScenarioId, SimResult } from '../types';
 import type { AntennaVisualManager } from './antennaVisuals';
 
@@ -16,6 +17,12 @@ interface VehicleAgent {
   speed: number;
   mesh: THREE.Group;
   ledMat: THREE.MeshBasicMaterial;
+  haloMat: THREE.MeshBasicMaterial;
+  haloMesh: THREE.Mesh;
+  badgeSprite: THREE.Sprite;
+  badgeCanvas: HTMLCanvasElement;
+  badgeTex: THREE.CanvasTexture;
+  lastBadgeText: string;
   sinrDb: number;
   tputMbps: number;
   srvNodeIdx: number;
@@ -232,6 +239,9 @@ export class AgvSystem {
   private slotTimer = 0;
   private slotIndex = 0;
   private pulsePhase = 0;
+  private flashPhase = 0;
+  private liveRobots: EvaluatedRobot[] = [];
+  private liveIoTEnabled = false;
   private rrCursor = new Map<string, number>();
   private scenario: ScenarioId = 'warehouse';
   private ueHeight = 0.5;
@@ -282,6 +292,35 @@ export class AgvSystem {
         ? createTruckMesh(i, ledMat, shared)
         : createRobotMesh(isFactory, ledMat, shared);
 
+      // Vòng halo trạng thái 3D dưới chân robot (STABLE xanh / DEGRADED vàng / UNSTABLE đỏ nhấp nháy)
+      const haloMat = new THREE.MeshBasicMaterial({
+        color: 0x22c55e,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.65,
+      });
+      const haloGeo = isPort ? new THREE.RingGeometry(4.5, 5.4, 28) : new THREE.RingGeometry(0.82, 1.04, 24);
+      haloGeo.rotateX(-Math.PI / 2);
+      const haloMesh = new THREE.Mesh(haloGeo, haloMat);
+      haloMesh.position.y = 0.04;
+      haloMesh.visible = false;
+      g.add(haloMesh);
+
+      // Nhãn KPI nổi phía trên robot (Mbps & Loss %)
+      const badgeCanvas = document.createElement('canvas');
+      badgeCanvas.width = 256;
+      badgeCanvas.height = 68;
+      const badgeTex = new THREE.CanvasTexture(badgeCanvas);
+      badgeTex.colorSpace = THREE.SRGBColorSpace;
+      const badgeSprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: badgeTex, depthTest: false, transparent: true })
+      );
+      badgeSprite.position.set(0, isPort ? 5.2 : 1.75, 0);
+      badgeSprite.scale.set(isPort ? 9.5 : 2.8, isPort ? 2.6 : 0.78, 1);
+      badgeSprite.renderOrder = 30;
+      badgeSprite.visible = false;
+      g.add(badgeSprite);
+
       let x = 10;
       let y = 10;
       let laneIdx = 0;
@@ -317,6 +356,12 @@ export class AgvSystem {
         speed: isPort ? 5.5 + (i % 4) * 0.8 : 1.7 + (i % 5) * 0.15,
         mesh: g,
         ledMat,
+        haloMat,
+        haloMesh,
+        badgeSprite,
+        badgeCanvas,
+        badgeTex,
+        lastBadgeText: '',
         sinrDb: 15,
         tputMbps: 10,
         srvNodeIdx: 0,
@@ -328,6 +373,45 @@ export class AgvSystem {
   public setVisible(v: boolean): void {
     this.visible = v;
     this.root.visible = v;
+  }
+
+  /** Cập nhật dữ liệu telemetry Live IoT từ Firebase / Watchdog vào 3D halo & floating KPI badges */
+  public setLiveTelemetry(enabled: boolean, robots: EvaluatedRobot[]): void {
+    this.liveIoTEnabled = enabled;
+    this.liveRobots = robots;
+    if (!enabled) {
+      for (const v of this.vehicles) {
+        v.haloMesh.visible = false;
+        v.badgeSprite.visible = false;
+      }
+    }
+  }
+
+  private drawRobotBadge(v: VehicleAgent, title: string, line2: string, borderHex: string): void {
+    const key = `${title}|${line2}|${borderHex}`;
+    if (v.lastBadgeText === key) return;
+    v.lastBadgeText = key;
+
+    const ctx = v.badgeCanvas.getContext('2d')!;
+    const W = v.badgeCanvas.width;
+    const H = v.badgeCanvas.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.beginPath();
+    ctx.roundRect(3, 3, W - 6, H - 6, 12);
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = borderHex;
+    ctx.stroke();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 22px "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(title, W / 2, 27);
+    ctx.fillStyle = borderHex;
+    ctx.font = '700 20px ui-monospace, monospace';
+    ctx.fillText(line2, W / 2, 54);
+    v.badgeTex.needsUpdate = true;
   }
 
   /** Trả về vị trí camera & mục tiêu để bám theo AGV/AMR/Xe #1 mượt mà */
@@ -368,6 +452,7 @@ export class AgvSystem {
 
     const effDt = paused ? 0 : dtSec * speedScale;
     this.pulsePhase = (this.pulsePhase + effDt * 2.2) % 1;
+    this.flashPhase += dtSec * 8.0;
 
     for (const v of this.vehicles) {
       if (effDt > 0) {
@@ -455,6 +540,42 @@ export class AgvSystem {
       if (v.sinrDb >= 10) v.ledMat.color.setHex(0x22c55e);
       else if (v.sinrDb >= 3) v.ledMat.color.setHex(0xfacc15);
       else v.ledMat.color.setHex(0xef4444);
+    }
+
+    // Ghi đè 3D status halo, màu đèn & nhãn KPI nổi cho các robot có dữ liệu Live IoT / Watchdog
+    if (this.liveIoTEnabled && this.liveRobots.length > 0) {
+      const flashOn = Math.sin(this.flashPhase) > 0;
+      for (let idx = 0; idx < this.vehicles.length; idx++) {
+        const v = this.vehicles[idx];
+        const live = this.liveRobots[idx];
+        if (!live) {
+          v.haloMesh.visible = false;
+          v.badgeSprite.visible = false;
+          continue;
+        }
+        v.haloMesh.visible = true;
+        v.badgeSprite.visible = true;
+
+        const st = live.effectiveStatus;
+        const hex = st === 'STABLE' ? 0x22c55e : st === 'DEGRADED' ? 0xf59e0b : 0xef4444;
+        const cssHex = st === 'STABLE' ? '#22c55e' : st === 'DEGRADED' ? '#f59e0b' : '#ef4444';
+        v.ledMat.color.setHex(hex);
+        v.haloMat.color.setHex(hex);
+
+        if (st === 'UNSTABLE') {
+          v.haloMat.opacity = flashOn ? 0.95 : 0.18;
+          v.haloMesh.scale.setScalar(flashOn ? 1.28 : 0.95);
+        } else {
+          v.haloMat.opacity = 0.62;
+          v.haloMesh.scale.setScalar(1.0);
+        }
+
+        const label2 =
+          live.faultCause?.includes('Timeout')
+            ? 'OFFLINE (>1.5s)'
+            : `${live.data.throughput_mbps.toFixed(1)} Mbps · ${live.data.packet_loss_pct.toFixed(1)}%`;
+        this.drawRobotBadge(v, live.id, label2, cssHex);
+      }
     }
 
     this.slotTimer += effDt;

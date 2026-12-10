@@ -708,3 +708,110 @@ body.ui-hidden .footer-bar {
   background: rgba(148, 163, 184, 0.3);
   border-radius: 4px;
 }
+
+/* Instant Red Alert Banner */
+.alert-banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  background: linear-gradient(90deg, rgba(185, 28, 28, 0.96), rgba(220, 38, 38, 0.94));
+  border-bottom: 1px solid #fca5a5;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 6px 24px rgba(220, 38, 38, 0.55);
+}
+
+.alert-banner.hidden {
+  display: none;
+}
+
+body.has-alert .topbar {
+  top: 42px;
+}
+
+body.has-alert .side-panel {
+  top: calc(var(--topbar-h, 52px) + 50px);
+}
+
+.alert-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.alert-pulse-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fef08a;
+  box-shadow: 0 0 10px #fef08a;
+  animation: pulseRec 0.8s infinite;
+  flex-shrink: 0;
+}
+
+.live-iot-btn.connected {
+  border-color: #22c55e;
+  background: rgba(21, 128, 61, 0.35);
+  color: #dcfce7;
+}
+
+.live-table {
+  max-height: 138px;
+  overflow-y: auto;
+  font-size: 10.5px;
+}
+
+.live-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.live-table th,
+.live-table td {
+  padding: 3px 4px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  text-align: right;
+}
+
+.live-table th:first-child,
+.live-table td:first-child {
+  text-align: left;
+}
+
+.st-pill {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.st-STABLE { background: rgba(22, 163, 74, 0.25); color: #86efac; }
+.st-DEGRADED { background: rgba(217, 119, 6, 0.28); color: #fcd34d; }
+.st-UNSTABLE { background: rgba(220, 38, 38, 0.35); color: #fca5a5; }
+
+.alert-history {
+  max-height: 92px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10.5px;
+}
+
+.alert-log-row {
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: rgba(127, 29, 29, 0.28);
+  border-left: 3px solid #ef4444;
+  line-height: 1.35;
+}

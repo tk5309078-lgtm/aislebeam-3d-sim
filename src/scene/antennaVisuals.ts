@@ -385,4 +385,19 @@ export class AntennaVisualManager {
       }
     }
   }
+
+  /** Xoay & làm nổi beam gần nhất theo góc độ thực tế từ Firebase /warehouse_kpi/beams */
+  public applyLiveBeamAngle(nodeId: string, angleDeg: number): number {
+    let bestIdx = 0;
+    let bestDiff = 999;
+    for (let b = 0; b < BUTLER_ANGLES_DEG.length; b++) {
+      const d = Math.abs(BUTLER_ANGLES_DEG[b] - angleDeg);
+      if (d < bestDiff) {
+        bestDiff = d;
+        bestIdx = b;
+      }
+    }
+    this.highlightActiveBeam(nodeId, bestIdx);
+    return bestIdx;
+  }
 }

@@ -8,6 +8,15 @@
 <body>
   <div id="viewport"></div>
 
+  <!-- Instant Red Alert Banner (Watchdog 500ms) -->
+  <div id="alertBanner" class="alert-banner hidden">
+    <div class="alert-banner-left">
+      <span class="alert-pulse-dot"></span>
+      <span id="alertBannerText">⚠️ CẢNH BÁO MẤT ỔN ĐỊNH KẾT NỐI</span>
+    </div>
+    <button id="btnBannerMute" class="mini-btn">🔇 Tắt còi</button>
+  </div>
+
   <!-- Top Ribbon Toolbar -->
   <header class="topbar">
     <div class="brand-compact">
@@ -73,6 +82,7 @@
 
     <!-- File, Video & Cinema -->
     <div class="toolbar-group">
+      <button class="tool-btn live-iot-btn" id="btnLiveIot" title="Kết nối Firebase Realtime Database / Chế độ giám sát Robot Live">☁️ Live IoT</button>
       <button class="tool-btn" id="btnAutoOrbit" title="Tự quay camera mượt mà quanh mô hình">🎥 Tự quay</button>
       <button class="tool-btn" id="btnFollowAgv" title="Camera bám theo AGV/AMR/Xe #1">🤖 Theo xe</button>
       <button class="tool-btn rec-btn" id="btnRecordVideo" title="Quay video 3D (.webm) trực tiếp">🔴 Quay</button>
@@ -249,6 +259,28 @@
     </section>
 
     <section class="card">
+      <div class="card-title">
+        <span>Giám sát Robot Live (IoT)</span>
+        <span id="iotStatusBadge" class="status-badge">Tắt</span>
+      </div>
+      <div class="ab-actions" style="grid-template-columns:1fr 1fr 1fr">
+        <button class="mini-btn accent-mini" id="btnToggleIot">▶ Bật Demo</button>
+        <button class="mini-btn" id="btnMuteBeep">🔇 Còi: Tắt</button>
+        <button class="mini-btn" id="btnTestFault" title="Giả lập lỗi rớt throughput/timeout 5s">⚡ Test lỗi</button>
+      </div>
+      <div id="liveRobotTable" class="live-table">
+        <span class="hint">Bấm <b>▶ Bật Demo</b> hoặc <b>☁️ Live IoT</b> để theo dõi Throughput, Packet Loss &amp; Watchdog thời gian thực.</span>
+      </div>
+      <div class="card-title" style="margin-top:7px;margin-bottom:4px">
+        <span>Lịch sử cảnh báo (Alert History)</span>
+        <button class="mini-btn" id="btnClearAlerts">Xoá</button>
+      </div>
+      <div id="alertHistoryList" class="alert-history">
+        <span class="hint">Chưa có sự cố nào.</span>
+      </div>
+    </section>
+
+    <section class="card">
       <div class="card-title">Kiểm tra điểm &amp; Tia (◎ Đo tia)</div>
       <div id="inspectBox" class="inspect-box">
         Chọn <strong>◎ Đo tia</strong> (hoặc <b>Shift+Click</b>) trên sàn để xem RSRP, SINR và các tia phản xạ.
@@ -260,6 +292,51 @@
     <span>Phím tắt: <b>M</b> Chọn/Kéo · <b>R</b> Xoay · <b>Del</b> Xoá · <b>Ctrl+Z/Y</b> Undo/Redo · <b>H</b> Ẩn UI · <b>Shift+Click</b> Đo tia</span>
     <span id="fpsCounter">-- FPS</span>
   </footer>
+
+  <!-- Modal Cấu hình Firebase Realtime Database & Live IoT -->
+  <div id="firebaseModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <div class="modal-title">☁️ Kết nối Firebase Realtime Database (/warehouse_kpi)</div>
+          <div class="modal-sub">Nghe trực tiếp góc beam (<code>/beams</code>) và KPI robot (<code>/robots</code>), hoặc dùng Demo Mode ngay lập tức.</div>
+        </div>
+        <button id="btnCloseFirebase" class="tool-btn">✕</button>
+      </div>
+      <div class="prop-grid">
+        <div class="prop-field full">
+          <label>Firebase Realtime Database URL (Spark Free Plan)</label>
+          <input id="inpFirebaseUrl" type="text" placeholder="https://your-project-default-rtdb.firebaseio.com" />
+        </div>
+        <div class="prop-field">
+          <label>Chế độ nguồn dữ liệu</label>
+          <select id="selIotMode">
+            <option value="demo">Demo / Simulation Mode (không cần URL)</option>
+            <option value="firebase">Firebase Realtime Database (Live)</option>
+          </select>
+        </div>
+        <div class="prop-field">
+          <label>Cảnh báo âm thanh (Web Audio Beep)</label>
+          <select id="selBeepMode">
+            <option value="muted">Tắt âm (Muted)</option>
+            <option value="unmuted">Bật còi cảnh báo (Unmuted)</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button id="btnFaultDrop" class="tool-btn">⚡ Test Throughput Drop</button>
+        <button id="btnFaultLoss" class="tool-btn">⚡ Test Packet Loss</button>
+        <button id="btnFaultTimeout" class="tool-btn danger">⚡ Test Timeout &gt;1.5s</button>
+      </div>
+      <div class="modal-footer">
+        <span id="fbModalStatus" class="mono muted">Chưa kích hoạt</span>
+        <div style="display:flex;gap:6px">
+          <button id="btnDisconnectIot" class="tool-btn danger">Ngắt</button>
+          <button id="btnConnectIot" class="primary-btn">Kết nối &amp; Giám sát</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- Nút khôi phục UI khi đang ở chế độ trình chiếu sạch (phím H) -->
   <button id="btnRestoreUi" class="restore-ui-pill hidden">👁 Hiện giao diện (H)</button>

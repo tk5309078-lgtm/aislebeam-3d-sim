@@ -12,6 +12,8 @@ import {
 } from './rf/pattern';
 import { AgvSystem } from './scene/agvSystem';
 import { AntennaVisualManager } from './scene/antennaVisuals';
+import { FirebaseKpiBridge, type BridgeMode } from './iot/firebaseBridge';
+import { TelemetryWatchdog, type ActiveFault, type AlertLogEntry, type EvaluatedRobot } from './iot/watchdog';
 import { exportHeatmapCsv, HeatmapLayer, METRIC_DEFAULTS } from './scene/heatmapLayer';
 import { WarehouseSceneManager } from './scene/warehouseScene';
 import { drawPolarPatternChart, drawSinrCdfChart } from './ui/charts';
@@ -1231,6 +1233,197 @@ rngSpeed.addEventListener('input', () => {
   lblSpeed.textContent = `${agvSpeedScale.toFixed(1)}×`;
 });
 
+// 10b. Live IoT Firebase Bridge + 500ms Watchdog + Alert Banner
+let iotActive = false;
+let latestLiveBeamIndices = new Set<number>();
+
+const alertBannerEl = document.getElementById('alertBanner')!;
+const alertBannerTextEl = document.getElementById('alertBannerText')!;
+const btnBannerMute = document.getElementById('btnBannerMute')!;
+const btnLiveIot = document.getElementById('btnLiveIot')!;
+const iotStatusBadge = document.getElementById('iotStatusBadge')!;
+const btnToggleIot = document.getElementById('btnToggleIot')!;
+const btnMuteBeep = document.getElementById('btnMuteBeep')!;
+const liveRobotTableEl = document.getElementById('liveRobotTable')!;
+const alertHistoryListEl = document.getElementById('alertHistoryList')!;
+const firebaseModal = document.getElementById('firebaseModal')!;
+const inpFirebaseUrl = document.getElementById('inpFirebaseUrl') as HTMLInputElement;
+const selIotMode = document.getElementById('selIotMode') as HTMLSelectElement;
+const selBeepMode = document.getElementById('selBeepMode') as HTMLSelectElement;
+const fbModalStatus = document.getElementById('fbModalStatus')!;
+
+function renderLiveTelemetryUI(
+  evaluated: EvaluatedRobot[],
+  activeFaults: ActiveFault[],
+  alertHist: AlertLogEntry[]
+): void {
+  agvMgr.setLiveTelemetry(iotActive, evaluated);
+
+  // 1. Instant Red Alert Banner
+  if (iotActive && activeFaults.length > 0) {
+    const f = activeFaults[0];
+    const extra = activeFaults.length > 1 ? ` (+${activeFaults.length - 1} robot khác)` : '';
+    alertBannerTextEl.textContent = `🚨 [${f.timestampStr}] ${f.robotId}: ${f.cause} (${f.throughputMbps.toFixed(1)} Mbps · Loss ${f.packetLossPct.toFixed(1)}%)${extra}`;
+    alertBannerEl.classList.remove('hidden');
+    document.body.classList.add('has-alert');
+  } else {
+    alertBannerEl.classList.add('hidden');
+    document.body.classList.remove('has-alert');
+  }
+
+  // 2. Live Robot Telemetry Table
+  if (!iotActive || evaluated.length === 0) {
+    liveRobotTableEl.innerHTML =
+      '<span class="hint">Bấm <b>▶ Bật Demo</b> hoặc <b>☁️ Live IoT</b> để theo dõi Throughput, Packet Loss &amp; Watchdog thời gian thực.</span>';
+  } else {
+    const rows = evaluated
+      .map(
+        (r) => `
+          <tr>
+            <td><b>${r.id}</b></td>
+            <td class="mono">${r.data.throughput_mbps.toFixed(1)}</td>
+            <td class="mono">${r.data.packet_loss_pct.toFixed(1)}%</td>
+            <td><span class="st-pill st-${r.effectiveStatus}">${r.faultCause?.includes('Timeout') ? 'OFFLINE' : r.effectiveStatus}</span></td>
+          </tr>`
+      )
+      .join('');
+    liveRobotTableEl.innerHTML = `
+      <table>
+        <thead><tr><th>Robot</th><th>Mbps</th><th>Loss</th><th>Trạng thái</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`;
+  }
+
+  // 3. Scrollable Alert History
+  if (alertHist.length === 0) {
+    alertHistoryListEl.innerHTML = '<span class="hint">Chưa có sự cố nào.</span>';
+  } else {
+    alertHistoryListEl.innerHTML = alertHist
+      .map(
+        (a) =>
+          `<div class="alert-log-row"><b class="mono">[${a.time}]</b> <b>${a.robotId}</b> · ${a.cause}<div class="muted mono">${a.detail}</div></div>`
+      )
+      .join('');
+  }
+}
+
+const watchdog = new TelemetryWatchdog(renderLiveTelemetryUI);
+
+const firebaseBridge = new FirebaseKpiBridge(
+  (payload) => {
+    // Cập nhật góc xoay 3 anten tường từ /warehouse_kpi/beams
+    const liveBeams = new Set<number>();
+    const mapPairs: [string, string][] = [
+      ['ANT_1', 'AB-1'],
+      ['ANT_2', 'AB-2'],
+      ['ANT_3', 'AB-3'],
+    ];
+    for (const [fbKey, nodeId] of mapPairs) {
+      const deg = payload.beams[fbKey];
+      if (typeof deg === 'number' && Number.isFinite(deg)) {
+        liveBeams.add(antennaMgr.applyLiveBeamAngle(nodeId, deg));
+      }
+    }
+    latestLiveBeamIndices = liveBeams;
+
+    // Nạp dữ liệu robot vào Watchdog 500ms
+    watchdog.ingest(payload.robots);
+  },
+  (connected, label) => {
+    iotStatusBadge.textContent = label;
+    fbModalStatus.textContent = label;
+    btnLiveIot.classList.toggle('connected', connected && iotActive);
+  }
+);
+
+inpFirebaseUrl.value = firebaseBridge.getDatabaseUrl();
+
+function updateBeepButtons(): void {
+  const m = watchdog.isMuted();
+  btnMuteBeep.textContent = m ? '🔇 Còi: Tắt' : '🔊 Còi: Bật';
+  btnBannerMute.textContent = m ? '🔇 Bật còi' : '🔊 Tắt còi';
+  selBeepMode.value = m ? 'muted' : 'unmuted';
+}
+
+function startLiveIot(mode: BridgeMode): void {
+  iotActive = true;
+  btnToggleIot.textContent = '⏹ Tắt IoT';
+  watchdog.start();
+  firebaseBridge.start(mode);
+  showToast(mode === 'firebase' ? 'Đang kết nối Firebase Realtime DB…' : 'Đã bật Live IoT (Demo Mode)', 'success');
+}
+
+function stopLiveIot(): void {
+  iotActive = false;
+  btnToggleIot.textContent = '▶ Bật Demo';
+  firebaseBridge.stop();
+  watchdog.stop();
+  watchdog.clear();
+  latestLiveBeamIndices.clear();
+  agvMgr.setLiveTelemetry(false, []);
+  iotStatusBadge.textContent = 'Tắt';
+  fbModalStatus.textContent = 'Đã ngắt kết nối';
+  btnLiveIot.classList.remove('connected');
+  renderLiveTelemetryUI([], [], []);
+  showToast('Đã tắt chế độ giám sát Live IoT', 'info');
+}
+
+btnLiveIot.addEventListener('click', () => {
+  inpFirebaseUrl.value = firebaseBridge.getDatabaseUrl();
+  selIotMode.value = firebaseBridge.getMode();
+  updateBeepButtons();
+  firebaseModal.classList.remove('hidden');
+});
+document.getElementById('btnCloseFirebase')!.addEventListener('click', () => {
+  firebaseModal.classList.add('hidden');
+});
+document.getElementById('btnConnectIot')!.addEventListener('click', () => {
+  firebaseBridge.setDatabaseUrl(inpFirebaseUrl.value);
+  watchdog.setMuted(selBeepMode.value === 'muted');
+  updateBeepButtons();
+  startLiveIot(selIotMode.value as BridgeMode);
+  firebaseModal.classList.add('hidden');
+});
+document.getElementById('btnDisconnectIot')!.addEventListener('click', () => {
+  stopLiveIot();
+  firebaseModal.classList.add('hidden');
+});
+
+btnToggleIot.addEventListener('click', () => {
+  if (iotActive) stopLiveIot();
+  else startLiveIot(firebaseBridge.getDatabaseUrl() ? 'firebase' : 'demo');
+});
+
+const toggleMute = () => {
+  watchdog.setMuted(!watchdog.isMuted());
+  updateBeepButtons();
+  showToast(watchdog.isMuted() ? 'Đã tắt còi cảnh báo' : 'Đã bật còi cảnh báo Web Audio');
+};
+btnMuteBeep.addEventListener('click', toggleMute);
+btnBannerMute.addEventListener('click', toggleMute);
+
+document.getElementById('btnTestFault')!.addEventListener('click', () => {
+  if (!iotActive) startLiveIot('demo');
+  firebaseBridge.injectDemoFault('drop');
+  showToast('Đang giả lập lỗi rớt Throughput (<5 Mbps) trong 5 giây…', 'warn');
+});
+document.getElementById('btnFaultDrop')!.addEventListener('click', () => {
+  if (!iotActive) startLiveIot('demo');
+  firebaseBridge.injectDemoFault('drop');
+  firebaseModal.classList.add('hidden');
+});
+document.getElementById('btnFaultLoss')!.addEventListener('click', () => {
+  if (!iotActive) startLiveIot('demo');
+  firebaseBridge.injectDemoFault('loss');
+  firebaseModal.classList.add('hidden');
+});
+document.getElementById('btnFaultTimeout')!.addEventListener('click', () => {
+  if (!iotActive) startLiveIot('demo');
+  firebaseBridge.injectDemoFault('timeout');
+  firebaseModal.classList.add('hidden');
+});
+document.getElementById('btnClearAlerts')!.addEventListener('click', () => watchdog.clearHistory());
+
 // Keyboard shortcuts
 window.addEventListener('keydown', (e) => {
   const tag = (e.target as HTMLElement)?.tagName;
@@ -1334,7 +1527,7 @@ function animate(now: number): void {
       polarCanvas,
       project.simParams.taperMode,
       project.simParams.useCustomPattern ? project.simParams.customPattern : null,
-      agvStats.activeBeams
+      iotActive && latestLiveBeamIndices.size > 0 ? latestLiveBeamIndices : agvStats.activeBeams
     );
   }
 
