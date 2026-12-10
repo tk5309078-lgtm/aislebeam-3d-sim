@@ -597,3 +597,114 @@ input[type="checkbox"] {
   padding-top: 6px;
   border-top: 1px solid var(--panel-border);
 }
+
+/* Pro High-Tech Charts, Recording, Clean UI & Toasts */
+.charts-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rf-canvas {
+  width: 100%;
+  height: auto;
+  border-radius: 7px;
+  background: rgba(2, 6, 23, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.2);
+}
+
+.accent-mini {
+  border-color: rgba(34, 211, 238, 0.55);
+  background: rgba(8, 145, 178, 0.28);
+  color: #cffafe;
+}
+
+.rec-btn.recording {
+  background: rgba(220, 38, 38, 0.88);
+  border-color: #fca5a5;
+  color: #ffffff;
+  animation: pulseRec 1.1s infinite;
+}
+
+@keyframes pulseRec {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
+  50% { box-shadow: 0 0 12px 3px rgba(239, 68, 68, 0.55); }
+}
+
+body.ui-hidden .topbar,
+body.ui-hidden .side-panel,
+body.ui-hidden .footer-bar {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease;
+}
+
+.restore-ui-pill {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  z-index: 40;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(34, 211, 238, 0.5);
+  color: #cffafe;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+}
+
+.restore-ui-pill.hidden {
+  display: none;
+}
+
+.toast-host {
+  position: fixed;
+  bottom: 40px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 60;
+  pointer-events: none;
+}
+
+.toast-item {
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #e0f2fe;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  transform: translateY(8px);
+  transition: all 0.2s ease;
+}
+
+.toast-item.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.toast-success {
+  border-color: rgba(34, 197, 94, 0.65);
+  color: #dcfce7;
+}
+
+.toast-warn {
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #fef3c7;
+}
+
+/* Custom slim scrollbar for side panels */
+.side-panel::-webkit-scrollbar {
+  width: 4px;
+}
+.side-panel::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.3);
+  border-radius: 4px;
+}

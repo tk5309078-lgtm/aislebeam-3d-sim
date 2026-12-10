@@ -71,13 +71,20 @@
       <label class="snap-chip"><input type="checkbox" id="chkSnap" checked /> Snap</label>
     </div>
 
-    <!-- File & Export -->
+    <!-- File, Video & Cinema -->
+    <div class="toolbar-group">
+      <button class="tool-btn" id="btnAutoOrbit" title="Tự quay camera mượt mà quanh mô hình">🎥 Tự quay</button>
+      <button class="tool-btn" id="btnFollowAgv" title="Camera bám theo AGV/AMR/Xe #1">🤖 Theo xe</button>
+      <button class="tool-btn rec-btn" id="btnRecordVideo" title="Quay video 3D (.webm) trực tiếp">🔴 Quay</button>
+      <button class="tool-btn" id="btnHideUi" title="Ẩn/hiện UI để xem toàn cảnh hoặc quay phim (Phím H)">👁 H</button>
+    </div>
+
     <div class="toolbar-group">
       <button class="tool-btn" id="btnSaveJson" title="Lưu dự án .json">💾</button>
       <button class="tool-btn" id="btnLoadJson" title="Mở dự án .json">📂</button>
       <input type="file" id="fileLoadJson" accept=".json" hidden />
       <button class="tool-btn" id="btnExportPng" title="Xuất ảnh PNG">📷</button>
-      <button class="tool-btn" id="btnExportCsv" title="Xuất CSV bản đồ nhiệt">📊 CSV</button>
+      <button class="tool-btn" id="btnExportCsv" title="Xuất CSV bản đồ nhiệt">📊</button>
     </div>
   </header>
 
@@ -199,10 +206,11 @@
       <div class="kpi-foot" id="kpiFoot">—</div>
     </section>
 
-    <!-- So sánh A/B -->
+    <!-- So sánh A/B + Biểu đồ khoa học -->
     <section class="card">
       <div class="card-title">
         <span>So sánh A / B &amp; Hiệu (B − A)</span>
+        <button class="mini-btn accent-mini" id="btnQuickAB" title="Tự động chạy Đối chứng (A) và AisleBeam (B)">⚡ So sánh nhanh</button>
       </div>
       <div class="ab-actions">
         <button class="mini-btn" id="btnSaveA">Lưu A</button>
@@ -210,7 +218,17 @@
         <button class="mini-btn" id="btnShowDiff">Bản đồ B−A</button>
       </div>
       <div id="abTable" class="ab-table">
-        <span class="hint">Chạy 1 phương án (VD Cell trần) → bấm <b>Lưu A</b>; đổi sang AisleBeam → bấm <b>Lưu B</b> để so sánh.</span>
+        <span class="hint">Bấm <b>⚡ So sánh nhanh</b> để tự động chạy &amp; đối chiếu AisleBeam vs Đối chứng.</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-title">
+        <span>Polar 8 Beam &amp; CDF SINR</span>
+      </div>
+      <div class="charts-stack">
+        <canvas id="polarCanvas" width="256" height="122" class="rf-canvas"></canvas>
+        <canvas id="cdfCanvas" width="256" height="106" class="rf-canvas"></canvas>
       </div>
     </section>
 
@@ -239,9 +257,12 @@
   </aside>
 
   <footer class="footer-bar">
-    <span>Phím tắt: <b>M</b> Chọn/Kéo · <b>R</b> Xoay · <b>Del</b> Xoá · <b>Ctrl+Z/Y</b> Undo/Redo · <b>Ctrl+Click</b> Chọn nhiều · <b>Shift+Click</b> Đo tia</span>
+    <span>Phím tắt: <b>M</b> Chọn/Kéo · <b>R</b> Xoay · <b>Del</b> Xoá · <b>Ctrl+Z/Y</b> Undo/Redo · <b>H</b> Ẩn UI · <b>Shift+Click</b> Đo tia</span>
     <span id="fpsCounter">-- FPS</span>
   </footer>
+
+  <!-- Nút khôi phục UI khi đang ở chế độ trình chiếu sạch (phím H) -->
+  <button id="btnRestoreUi" class="restore-ui-pill hidden">👁 Hiện giao diện (H)</button>
 
   <!-- Modal Quản lý Nhóm File CSV HFSS (1–8 beam) -->
   <div id="hfssModal" class="modal-backdrop hidden">

@@ -28,6 +28,7 @@ export interface AgvLiveStats {
   avgSinrDb: number;
   slotIndex: number;
   scheduledText: string;
+  activeBeams: Set<number>;
 }
 
 const WAREHOUSE_AISLES = Array.from({ length: 11 }, (_, i) => 4.0 + i * 4.5 + 1.2 + 1.65);
@@ -230,9 +231,11 @@ export class AgvSystem {
   private visible = true;
   private slotTimer = 0;
   private slotIndex = 0;
+  private pulsePhase = 0;
   private rrCursor = new Map<string, number>();
   private scenario: ScenarioId = 'warehouse';
   private ueHeight = 0.5;
+  private readonly pulseGeo = new THREE.SphereGeometry(0.26, 10, 10);
 
   constructor(scene: THREE.Scene) {
     this.root.name = 'AgvSystem';
@@ -327,6 +330,23 @@ export class AgvSystem {
     this.root.visible = v;
   }
 
+  /** Trả về vị trí camera & mục tiêu để bám theo AGV/AMR/Xe #1 mượt mà */
+  public getFollowCamera(): { pos: THREE.Vector3; target: THREE.Vector3 } | null {
+    const v = this.vehicles[0];
+    if (!v) return null;
+    const isPort = this.scenario === 'port';
+    const [tx, ty, tz] = physToThree(v.x, v.y, isPort ? 2.5 : 0.8);
+    const backDist = isPort ? 24 : 7.5;
+    const upDist = isPort ? 11 : 4.2;
+    const yaw = v.mesh.rotation.y;
+    const fx = isPort ? Math.cos(-yaw) : Math.sin(yaw);
+    const fz = isPort ? Math.sin(-yaw) : Math.cos(yaw);
+    return {
+      pos: new THREE.Vector3(tx - fx * backDist, ty + upDist, tz - fz * backDist),
+      target: new THREE.Vector3(tx + fx * (isPort ? 12 : 4), ty + 0.6, tz + fz * (isPort ? 12 : 4)),
+    };
+  }
+
   public update(
     dtSec: number,
     speedScale: number,
@@ -336,10 +356,18 @@ export class AgvSystem {
     antennaVisuals: AntennaVisualManager
   ): AgvLiveStats {
     if (!this.visible) {
-      return { activeLinks: 0, pctGe5Mbps: 0, avgSinrDb: 0, slotIndex: this.slotIndex, scheduledText: '-' };
+      return {
+        activeLinks: 0,
+        pctGe5Mbps: 0,
+        avgSinrDb: 0,
+        slotIndex: this.slotIndex,
+        scheduledText: '-',
+        activeBeams: new Set<number>(),
+      };
     }
 
     const effDt = paused ? 0 : dtSec * speedScale;
+    this.pulsePhase = (this.pulsePhase + effDt * 2.2) % 1;
 
     for (const v of this.vehicles) {
       if (effDt > 0) {
@@ -439,6 +467,7 @@ export class AgvSystem {
     while (this.linkGroup.children.length) this.linkGroup.remove(this.linkGroup.children[0]);
 
     const schedLabels: string[] = [];
+    const activeBeams = new Set<number>();
     let activeLinks = 0;
 
     for (let j = 0; j < enabledAnts.length; j++) {
@@ -452,21 +481,33 @@ export class AgvSystem {
       this.rrCursor.set(ant.id, cursor);
 
       const target = served[cursor];
-      if (ant.type === 'aislebeam' && ant.activeBeam === -1) {
-        antennaVisuals.highlightActiveBeam(ant.id, target.srvBeamIdx);
+      if (ant.type === 'aislebeam') {
+        activeBeams.add(target.srvBeamIdx);
+        if (ant.activeBeam === -1) {
+          antennaVisuals.highlightActiveBeam(ant.id, target.srvBeamIdx);
+        }
       }
 
       const [ax, ay, az] = physToThree(ant.x, ant.y, ant.z);
       const [ux, uy, uz] = physToThree(target.x, target.y, this.scenario === 'port' ? 3.6 : 0.95);
+      const startV = new THREE.Vector3(ax, ay, az);
+      const endV = new THREE.Vector3(ux, uy, uz);
       const color = target.sinrDb >= 10 ? 0x22c55e : target.sinrDb >= 3 ? 0xfacc15 : 0xef4444;
       const line = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(ax, ay, az),
-          new THREE.Vector3(ux, uy, uz),
-        ]),
+        new THREE.BufferGeometry().setFromPoints([startV, endV]),
         new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.92 })
       );
       this.linkGroup.add(line);
+
+      // Hiệu ứng gói sóng RF phát sáng truyền từ anten tới AGV/xe
+      const pulse = new THREE.Mesh(
+        this.pulseGeo,
+        new THREE.MeshBasicMaterial({ color })
+      );
+      pulse.position.lerpVectors(startV, endV, this.pulsePhase);
+      if (this.scenario === 'port') pulse.scale.setScalar(2.8);
+      this.linkGroup.add(pulse);
+
       activeLinks++;
 
       const tag = this.scenario === 'port' ? 'Xe' : this.scenario === 'factory' ? 'AMR' : 'AGV';
@@ -484,6 +525,7 @@ export class AgvSystem {
       avgSinrDb: this.vehicles.length ? sumSinr / this.vehicles.length : 0,
       slotIndex: this.slotIndex,
       scheduledText: schedLabels.join(' · ') || '-',
+      activeBeams,
     };
   }
 }

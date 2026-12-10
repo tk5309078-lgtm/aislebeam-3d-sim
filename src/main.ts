@@ -14,6 +14,8 @@ import { AgvSystem } from './scene/agvSystem';
 import { AntennaVisualManager } from './scene/antennaVisuals';
 import { exportHeatmapCsv, HeatmapLayer, METRIC_DEFAULTS } from './scene/heatmapLayer';
 import { WarehouseSceneManager } from './scene/warehouseScene';
+import { drawPolarPatternChart, drawSinrCdfChart } from './ui/charts';
+import { CanvasVideoRecorder, showToast } from './ui/toast';
 import type {
   AntennaNode,
   HeatmapMetric,
@@ -50,6 +52,13 @@ let minColorVal = METRIC_DEFAULTS.sinr.min;
 let maxColorVal = METRIC_DEFAULTS.sinr.max;
 let agvPaused = false;
 let agvSpeedScale = 1.0;
+let autoOrbit = false;
+let followAgv = false;
+let quickAbStep: 'idle' | 'runA' | 'runB' = 'idle';
+const videoRecorder = new CanvasVideoRecorder();
+
+const polarCanvas = document.getElementById('polarCanvas') as HTMLCanvasElement;
+const cdfCanvas = document.getElementById('cdfCanvas') as HTMLCanvasElement;
 
 const layers = {
   heatmap: true,
@@ -153,6 +162,21 @@ simWorker.onmessage = (ev: MessageEvent) => {
     simStatusEl.textContent = `${currentSim.kpi.computeMs} ms`;
     refreshHeatmap();
     updateKpiUI(currentSim);
+
+    // Tự động hoàn tất chuỗi So sánh nhanh A/B 1-click
+    if (quickAbStep === 'runA') {
+      snapA = { label: currentSim.kpi.modeLabel, result: currentSim };
+      renderAbTable();
+      quickAbStep = 'runB';
+      setAntennaMode('aislebeam');
+    } else if (quickAbStep === 'runB') {
+      snapB = { label: currentSim.kpi.modeLabel, result: currentSim };
+      renderAbTable();
+      quickAbStep = 'idle';
+      showToast('Đã hoàn tất so sánh A/B! Bấm "Bản đồ B−A" để xem độ chênh.', 'success');
+    }
+
+    drawSinrCdfChart(cdfCanvas, currentSim, snapA, snapB);
     if (simQueued) requestSimulation();
   } else if (msg.type === 'inspect_done') {
     const info = msg.result as PointInspectResult;
@@ -980,8 +1004,66 @@ document.getElementById('chkSnap')!.addEventListener('change', (e) => {
   transform.setTranslationSnap(snapEnabled ? 0.5 : null);
 });
 
-// Save/Load JSON, PNG, CSV
-document.getElementById('btnSaveJson')!.addEventListener('click', () => downloadProjectJson(project));
+// Save/Load JSON, PNG, CSV & Pro Cinema controls
+document.getElementById('btnSaveJson')!.addEventListener('click', () => {
+  downloadProjectJson(project);
+  showToast('Đã lưu dự án .json', 'success');
+});
+
+const btnAutoOrbit = document.getElementById('btnAutoOrbit')!;
+btnAutoOrbit.addEventListener('click', () => {
+  autoOrbit = !autoOrbit;
+  if (autoOrbit) followAgv = false;
+  btnAutoOrbit.classList.toggle('active', autoOrbit);
+  document.getElementById('btnFollowAgv')!.classList.toggle('active', followAgv);
+  orbit.autoRotate = autoOrbit;
+  orbit.autoRotateSpeed = 1.1;
+  showToast(autoOrbit ? 'Bật chế độ tự quay Cinema' : 'Tắt tự quay');
+});
+
+const btnFollowAgv = document.getElementById('btnFollowAgv')!;
+btnFollowAgv.addEventListener('click', () => {
+  followAgv = !followAgv;
+  if (followAgv) {
+    autoOrbit = false;
+    orbit.autoRotate = false;
+    btnAutoOrbit.classList.remove('active');
+  }
+  btnFollowAgv.classList.toggle('active', followAgv);
+  showToast(followAgv ? 'Đang bám camera theo xe #1' : 'Đã trả camera tự do');
+});
+
+const btnRecordVideo = document.getElementById('btnRecordVideo')!;
+btnRecordVideo.addEventListener('click', () => {
+  if (videoRecorder.isRecording()) {
+    videoRecorder.stop();
+    btnRecordVideo.classList.remove('recording');
+    btnRecordVideo.textContent = '🔴 Quay';
+  } else {
+    const ok = videoRecorder.start(renderer.domElement, () => {
+      btnRecordVideo.classList.remove('recording');
+      btnRecordVideo.textContent = '🔴 Quay';
+    });
+    if (ok) {
+      btnRecordVideo.classList.add('recording');
+      btnRecordVideo.textContent = '⏹ Dừng';
+    }
+  }
+});
+
+const btnRestoreUi = document.getElementById('btnRestoreUi')!;
+function toggleCleanUi(): void {
+  const hidden = document.body.classList.toggle('ui-hidden');
+  btnRestoreUi.classList.toggle('hidden', !hidden);
+}
+document.getElementById('btnHideUi')!.addEventListener('click', toggleCleanUi);
+btnRestoreUi.addEventListener('click', toggleCleanUi);
+
+document.getElementById('btnQuickAB')!.addEventListener('click', () => {
+  quickAbStep = 'runA';
+  showToast('Đang chạy so sánh A (Đối chứng) → B (AisleBeam)…', 'info');
+  setAntennaMode('baseline');
+});
 const fileInput = document.getElementById('fileLoadJson') as HTMLInputElement;
 document.getElementById('btnLoadJson')!.addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', async () => {
@@ -1010,11 +1092,13 @@ document.getElementById('btnExportPng')!.addEventListener('click', () => {
   a.href = renderer.domElement.toDataURL('image/png');
   a.download = `aislebeam-${project.scenario}-${project.activeAntennaMode}-${Date.now()}.png`;
   a.click();
+  showToast('Đã xuất ảnh PNG chất lượng cao!', 'success');
 });
 
 document.getElementById('btnExportCsv')!.addEventListener('click', () => {
   if (!currentSim) return;
   exportHeatmapCsv(currentSim, `${project.scenario}-${project.activeAntennaMode}`);
+  showToast('Đã xuất file CSV bản đồ nhiệt!', 'success');
 });
 
 // Views & Cut Height
@@ -1113,20 +1197,25 @@ document.getElementById('btnSaveA')!.addEventListener('click', () => {
   if (!currentSim) return;
   snapA = { label: currentSim.kpi.modeLabel, result: currentSim };
   renderAbTable();
+  drawSinrCdfChart(cdfCanvas, currentSim, snapA, snapB);
+  showToast(`Đã lưu Phương án A: ${snapA.label}`, 'success');
 });
 
 document.getElementById('btnSaveB')!.addEventListener('click', () => {
   if (!currentSim) return;
   snapB = { label: currentSim.kpi.modeLabel, result: currentSim };
   renderAbTable();
+  drawSinrCdfChart(cdfCanvas, currentSim, snapA, snapB);
+  showToast(`Đã lưu Phương án B: ${snapB.label}`, 'success');
 });
 
 document.getElementById('btnShowDiff')!.addEventListener('click', () => {
   if (!snapA || !snapB) {
-    alert('Hãy bấm "Lưu A" cho phương án 1 và "Lưu B" cho phương án 2 trước khi xem bản đồ hiệu (B − A).');
+    showToast('Hãy bấm "⚡ So sánh nhanh" hoặc lưu A & B trước!', 'warn');
     return;
   }
   setMetric('diff');
+  showToast('Đang hiển thị bản đồ hiệu SINR (B − A)', 'info');
 });
 
 // AGV controls
@@ -1176,6 +1265,8 @@ window.addEventListener('keydown', (e) => {
     commitState(true);
   } else if (e.key.toLowerCase() === 'm') {
     setTool('select');
+  } else if (e.key.toLowerCase() === 'h') {
+    toggleCleanUi();
   } else if (e.key.toLowerCase() === 'r') {
     rotateSelected();
   } else if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -1217,7 +1308,13 @@ function animate(now: number): void {
   const dt = Math.min((now - lastFrame) / 1000, 0.1);
   lastFrame = now;
 
-  if (camAnim) {
+  if (followAgv) {
+    const chase = agvMgr.getFollowCamera();
+    if (chase) {
+      camera.position.lerp(chase.pos, Math.min(1, dt * 3.5));
+      orbit.target.lerp(chase.target, Math.min(1, dt * 4.5));
+    }
+  } else if (camAnim) {
     camAnim.t = Math.min(1, camAnim.t + dt / 0.55);
     const ease = 1 - Math.pow(1 - camAnim.t, 3);
     camera.position.lerpVectors(camAnim.startPos, camAnim.endPos, ease);
@@ -1233,6 +1330,12 @@ function animate(now: number): void {
     agvPct5El.textContent = `${agvStats.pctGe5Mbps.toFixed(0)}%`;
     agvAvgSinrEl.textContent = `${agvStats.avgSinrDb.toFixed(1)} dB`;
     agvSchedEl.textContent = `Slot #${agvStats.slotIndex}: ${agvStats.scheduledText}`;
+    drawPolarPatternChart(
+      polarCanvas,
+      project.simParams.taperMode,
+      project.simParams.useCustomPattern ? project.simParams.customPattern : null,
+      agvStats.activeBeams
+    );
   }
 
   orbit.update();
