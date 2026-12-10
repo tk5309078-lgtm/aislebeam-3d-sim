@@ -1,5 +1,5 @@
 import { ARRAY_SPEC } from '../config';
-import type { CustomHfssPattern, TaperMode } from '../types';
+import type { CustomHfssPattern, HfssCsvEntry, TaperMode } from '../types';
 
 export interface Vec3 {
   x: number;
@@ -54,16 +54,15 @@ export function makeFrame(azDeg: number, tiltDeg: number): AntennaFrame {
   return { n, h, v };
 }
 
-/** Nội suy gain (dBi) từ bảng CSV HFSS đã nạp */
-function sampleCustomGain(phDeg: number, pat: CustomHfssPattern): number {
-  const rel = (phDeg - pat.azMinDeg) / pat.azStepDeg;
-  const i0 = Math.max(0, Math.min(pat.gainsDb.length - 1, Math.floor(rel)));
-  const i1 = Math.max(0, Math.min(pat.gainsDb.length - 1, i0 + 1));
+function sampleGainArray(phDeg: number, gainsDb: number[], azMinDeg: number, azStepDeg: number): number {
+  const rel = (phDeg - azMinDeg) / azStepDeg;
+  const i0 = Math.max(0, Math.min(gainsDb.length - 1, Math.floor(rel)));
+  const i1 = Math.max(0, Math.min(gainsDb.length - 1, i0 + 1));
   const frac = Math.max(0, Math.min(1, rel - i0));
-  return pat.gainsDb[i0] + (pat.gainsDb[i1] - pat.gainsDb[i0]) * frac;
+  return gainsDb[i0] + (gainsDb[i1] - gainsDb[i0]) * frac;
 }
 
-/** Gain anten mảng 2×8 AisleBeam (dBi) – hỗ trợ Taper B, Đều v7, hoặc CSV HFSS */
+/** Gain anten mảng 2×8 AisleBeam (dBi) – hỗ trợ Taper B, Đều v7, 1 file CSV hoặc nhóm 8 file CSV HFSS */
 export function gainAisleBeam(
   dx: number,
   dy: number,
@@ -80,11 +79,19 @@ export function gainAisleBeam(
   const ph = Math.atan2(yl, xl) * RAD2DEG;
   const th = Math.asin(Math.max(-1, Math.min(1, zl))) * RAD2DEG;
 
-  if (customPattern && customPattern.gainsDb.length > 2) {
-    // Dịch góc theo hướng beam Butler đang bật
-    const beamDeg = BUTLER_ANGLES_DEG[beamIdx] ?? 0;
-    const gAz = sampleCustomGain(ph - beamDeg, customPattern);
+  if (customPattern && customPattern.beamGainsDb.length > 0) {
+    const nFiles = customPattern.beamGainsDb.length;
     const gElAtt = Math.min(12 * (th / 55) ** 2, 20);
+    if (nFiles === 1) {
+      // 1 file CSV đơn: dịch góc sang 8 hướng Butler
+      const beamDeg = BUTLER_ANGLES_DEG[beamIdx] ?? 0;
+      const gAz = sampleGainArray(ph - beamDeg, customPattern.beamGainsDb[0], customPattern.azMinDeg, customPattern.azStepDeg);
+      return gAz - gElAtt;
+    }
+    // Nhóm nhiều file CSV (quét beam thật): mỗi beam lấy trực tiếp bảng gain của file tương ứng
+    const mappedIdx = Math.min(nFiles - 1, Math.floor((beamIdx * nFiles) / 8));
+    const table = customPattern.beamGainsDb[mappedIdx];
+    const gAz = sampleGainArray(ph, table, customPattern.azMinDeg, customPattern.azStepDeg);
     return gAz - gElAtt;
   }
 
@@ -114,13 +121,11 @@ export function gainAisleBeam(
   return ge + 10 * Math.log10(afH + 1e-9) + 10 * Math.log10(afV + 1e-9);
 }
 
-/** Gain small cell gắn trần (ref/sim/ana.py: g_ceil) */
 export function gainCeiling(dz: number): number {
   const el = Math.asin(Math.max(-1, Math.min(1, -dz))) * RAD2DEG;
   return 5 - Math.min(12 * ((el - 45) / 60) ** 2, 20);
 }
 
-/** Gain trạm Macro 120° cho kịch bản Cảng ngoài trời (3GPP sector 14 dBi) */
 export function gainMacro(dx: number, dy: number, dz: number, fr: AntennaFrame): number {
   const xl = dx * fr.n.x + dy * fr.n.y + dz * fr.n.z;
   const yl = dx * fr.h.x + dy * fr.h.y + dz * fr.h.z;
@@ -143,39 +148,50 @@ export function throughputMbps(sinrDb: number, bandwidthMHz = 100): number {
 }
 
 /**
- * Đọc file CSV pattern xuất từ HFSS:
- * Hỗ trợ dạng (Theta/Phi [deg], Gain [dBi]) hoặc (Theta, Phi, Gain).
- * Quy chuẩn về mảng 37 mẫu góc azimuth -90°..+90° (bước 5°).
+ * Đọc 1 file CSV xuất từ HFSS mà không bắt người dùng tự chỉnh sửa file.
+ * Trả về HfssCsvEntry (kèm trạng thái valid/error để người dùng xem & xoá file lỗi).
  */
-export function parseHfssPatternCsv(csvText: string, fileName: string): CustomHfssPattern {
+export function parseSingleHfssCsvEntry(csvText: string, fileName: string): HfssCsvEntry {
+  const id = `csv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const lines = csvText
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith('#'));
+
   const samples: { ang: number; gain: number }[] = [];
 
   for (const line of lines) {
-    const parts = line.split(/[,\t;]+/).map((s) => Number(s.trim()));
-    if (parts.length >= 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[parts.length - 1])) {
-      let ang = parts[0];
+    const rawParts = line.split(/[,\t;]+/).map((s) => s.replace(/^"|"$/g, '').trim());
+    const nums = rawParts.map((s) => Number(s)).filter((n) => Number.isFinite(n));
+    if (nums.length >= 2) {
+      let ang = nums[0];
       if (ang > 180) ang -= 360;
-      const gain = parts[parts.length - 1];
-      if (ang >= -95 && ang <= 95 && gain > -50 && gain < 40) {
+      const gain = nums[nums.length - 1];
+      if (ang >= -180 && ang <= 180 && gain > -60 && gain < 45) {
         samples.push({ ang, gain });
       }
     }
   }
 
   if (samples.length < 3) {
-    throw new Error('CSV không đủ dữ liệu góc/gain (cần ít nhất 3 dòng số dạng góc, gain_dBi).');
+    return {
+      id,
+      name: fileName,
+      valid: false,
+      error: 'Không tìm thấy đủ dòng số dạng (Góc [deg], Gain [dBi])',
+      sampleCount: samples.length,
+      peakGainDb: 0,
+      gainsDb: [],
+    };
   }
-  samples.sort((a, b) => a.ang - b.ang);
 
+  samples.sort((a, b) => a.ang - b.ang);
   const azMinDeg = -90;
   const azStepDeg = 5;
   const gainsDb: number[] = [];
+  let peak = -999;
+
   for (let ang = -90; ang <= 90; ang += azStepDeg) {
-    // Nội suy tuyến tính từ mẫu gần nhất
     let lo = samples[0];
     let hi = samples[samples.length - 1];
     for (let i = 0; i < samples.length - 1; i++) {
@@ -189,8 +205,29 @@ export function parseHfssPatternCsv(csvText: string, fileName: string): CustomHf
       hi.ang === lo.ang
         ? lo.gain
         : lo.gain + ((hi.gain - lo.gain) * (ang - lo.ang)) / (hi.ang - lo.ang);
-    gainsDb.push(Number(g.toFixed(2)));
+    const rounded = Number(g.toFixed(2));
+    if (rounded > peak) peak = rounded;
+    gainsDb.push(rounded);
   }
 
-  return { name: fileName, azMinDeg, azStepDeg, gainsDb };
+  return {
+    id,
+    name: fileName,
+    valid: true,
+    sampleCount: samples.length,
+    peakGainDb: peak,
+    gainsDb,
+  };
+}
+
+/** Gộp các file CSV hợp lệ trong danh sách thành CustomHfssPattern (1 file hoặc nhóm 2–8 file quét beam) */
+export function buildCustomPatternFromEntries(entries: HfssCsvEntry[]): CustomHfssPattern | null {
+  const valid = entries.filter((e) => e.valid && e.gainsDb.length > 0).slice(0, 8);
+  if (valid.length === 0) return null;
+  return {
+    name: valid.length === 1 ? valid[0].name : `${valid.length} file beam HFSS`,
+    azMinDeg: -90,
+    azStepDeg: 5,
+    beamGainsDb: valid.map((e) => e.gainsDb),
+  };
 }

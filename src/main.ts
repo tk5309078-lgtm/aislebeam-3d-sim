@@ -5,7 +5,11 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { ARRAY_SPEC, MATERIALS, threeToPhys } from './config';
 import { downloadProjectJson, UndoHistory } from './editor/history';
 import { createScenarioProject } from './presets/scenarios';
-import { BUTLER_ANGLES_DEG, parseHfssPatternCsv } from './rf/pattern';
+import {
+  buildCustomPatternFromEntries,
+  BUTLER_ANGLES_DEG,
+  parseSingleHfssCsvEntry,
+} from './rf/pattern';
 import { AgvSystem } from './scene/agvSystem';
 import { AntennaVisualManager } from './scene/antennaVisuals';
 import { exportHeatmapCsv, HeatmapLayer, METRIC_DEFAULTS } from './scene/heatmapLayer';
@@ -13,6 +17,7 @@ import { WarehouseSceneManager } from './scene/warehouseScene';
 import type {
   AntennaNode,
   HeatmapMetric,
+  HfssCsvEntry,
   MaterialId,
   PointInspectResult,
   ProjectState,
@@ -668,21 +673,121 @@ selTaper.addEventListener('change', () => {
 });
 
 const fileHfss = document.getElementById('fileHfssCsv') as HTMLInputElement;
-document.getElementById('btnLoadHfss')!.addEventListener('click', () => fileHfss.click());
-fileHfss.addEventListener('change', async () => {
-  const f = fileHfss.files?.[0];
-  if (!f) return;
-  try {
-    const pat = parseHfssPatternCsv(await f.text(), f.name);
-    project.simParams.customPattern = pat;
-    project.simParams.useCustomPattern = true;
-    const opt = selTaper.querySelector('option[value="hfss"]')!;
-    opt.textContent = `CSV HFSS (${f.name.slice(0, 14)})`;
-    selTaper.value = 'hfss';
-    commitState(true);
-  } catch (err) {
-    alert(`Lỗi đọc CSV HFSS: ${(err as Error).message}`);
+const hfssModal = document.getElementById('hfssModal')!;
+const hfssListEl = document.getElementById('hfssList')!;
+const hfssSummaryEl = document.getElementById('hfssSummary')!;
+let hfssEntries: HfssCsvEntry[] = [];
+
+function renderHfssList(): void {
+  const validCount = hfssEntries.filter((e) => e.valid).length;
+  const errCount = hfssEntries.length - validCount;
+  hfssSummaryEl.textContent = `${validCount} file hợp lệ (tối đa 8 beam) · ${errCount} file lỗi`;
+
+  const opt = selTaper.querySelector('option[value="hfss"]')!;
+  opt.textContent =
+    validCount === 0
+      ? 'CSV HFSS (chưa nạp)'
+      : validCount === 1
+        ? `CSV HFSS (1 file xoay 8 beam)`
+        : `CSV HFSS (${Math.min(8, validCount)}/8 beam)`;
+
+  if (hfssEntries.length === 0) {
+    hfssListEl.innerHTML =
+      '<p class="hint">Chưa có file CSV nào. Bấm <b>+ Chọn file CSV</b> để tải 1 file đơn hoặc nhóm tối đa 8 file beam từ HFSS.</p>';
+    return;
   }
+
+  let beamNum = 0;
+  hfssListEl.innerHTML = hfssEntries
+    .map((e) => {
+      if (e.valid) {
+        beamNum++;
+        const tag = beamNum <= 8 ? `Beam ${beamNum}` : 'Dư (>8)';
+        return `
+          <div class="hfss-row">
+            <div class="hfss-info">
+              <div class="hfss-name"><span class="beam-badge">${tag}</span>${e.name}</div>
+              <div class="hfss-meta mono">Peak: ${e.peakGainDb.toFixed(1)} dBi · ${e.sampleCount} điểm góc</div>
+            </div>
+            <button class="tool-btn danger" data-del-hfss="${e.id}" title="Xoá file này">✕</button>
+          </div>
+        `;
+      }
+      return `
+        <div class="hfss-row invalid">
+          <div class="hfss-info">
+            <div class="hfss-name"><span class="beam-badge err">Lỗi</span>${e.name}</div>
+            <div class="hfss-err">${e.error ?? 'Định dạng không hợp lệ'}</div>
+          </div>
+          <button class="tool-btn danger" data-del-hfss="${e.id}" title="Xoá file lỗi">✕</button>
+        </div>
+      `;
+    })
+    .join('');
+
+  hfssListEl.querySelectorAll('[data-del-hfss]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = (btn as HTMLElement).dataset.delHfss!;
+      hfssEntries = hfssEntries.filter((x) => x.id !== id);
+      syncHfssToProject(false);
+      renderHfssList();
+    });
+  });
+}
+
+function syncHfssToProject(runSim: boolean): void {
+  const pat = buildCustomPatternFromEntries(hfssEntries);
+  project.simParams.customPattern = pat;
+  if (!pat) {
+    project.simParams.useCustomPattern = false;
+    if (selTaper.value === 'hfss') selTaper.value = project.simParams.taperMode;
+  }
+  if (runSim) commitState(true);
+}
+
+document.getElementById('btnLoadHfss')!.addEventListener('click', () => {
+  renderHfssList();
+  hfssModal.classList.remove('hidden');
+});
+document.getElementById('btnCloseHfss')!.addEventListener('click', () => {
+  hfssModal.classList.add('hidden');
+});
+document.getElementById('btnPickHfssFiles')!.addEventListener('click', () => fileHfss.click());
+
+document.getElementById('btnClearHfssErrors')!.addEventListener('click', () => {
+  hfssEntries = hfssEntries.filter((e) => e.valid);
+  renderHfssList();
+});
+
+document.getElementById('btnClearHfssAll')!.addEventListener('click', () => {
+  hfssEntries = [];
+  syncHfssToProject(true);
+  renderHfssList();
+});
+
+document.getElementById('btnApplyHfss')!.addEventListener('click', () => {
+  const pat = buildCustomPatternFromEntries(hfssEntries);
+  if (!pat) {
+    alert('Chưa có file CSV hợp lệ nào. Hãy xoá file lỗi và tải lại file CSV pattern từ HFSS.');
+    return;
+  }
+  project.simParams.customPattern = pat;
+  project.simParams.useCustomPattern = true;
+  selTaper.value = 'hfss';
+  hfssModal.classList.add('hidden');
+  commitState(true);
+});
+
+fileHfss.addEventListener('change', async () => {
+  const files = Array.from(fileHfss.files ?? []);
+  if (!files.length) return;
+  // Sắp xếp tự nhiên theo tên (beam1, beam2, ..., beam8)
+  files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  for (const f of files) {
+    const text = await f.text();
+    hfssEntries.push(parseSingleHfssCsvEntry(text, f.name));
+  }
+  renderHfssList();
   fileHfss.value = '';
 });
 
@@ -1120,6 +1225,7 @@ function animate(now: number): void {
     if (camAnim.t >= 1) camAnim = null;
   }
 
+  warehouseMgr.updateAnimations(dt * agvSpeedScale, agvPaused);
   const agvStats = agvMgr.update(dt, agvSpeedScale, agvPaused, project.antennas, currentSim, antennaMgr);
   uiThrottle += dt;
   if (uiThrottle >= 0.2) {

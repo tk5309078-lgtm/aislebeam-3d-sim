@@ -26,24 +26,16 @@ export interface SceneBoxObject {
   id: string;
   name: string;
   kind: SceneObjKind;
-  /** Center X in physics coords (m) */
   x: number;
-  /** Center Y in physics coords (m) */
   y: number;
-  /** Bottom Z in physics coords (m) */
   z: number;
-  /** Size along X (m) */
   width: number;
-  /** Size along Y (m) */
   depth: number;
-  /** Size along Z (m) */
   height: number;
-  /** Rotation around vertical Z axis in degrees */
   rotZDeg: number;
   material: MaterialId;
   penetrationDb: number;
   reflectionDb: number;
-  /** Nếu true: chỉ vẽ trang trí trên cao (VD cầu trục/cẩu RTG), không tính chắn ở cao độ UE */
   decorativeOnly?: boolean;
 }
 
@@ -61,18 +53,32 @@ export interface AntennaNode {
   azimuthDeg: number;
   downtiltDeg: number;
   txPowerDbm: number;
-  /** Active beam index (0..7) for visualization or manual override; -1 = auto */
   activeBeam: number;
 }
 
 export type HeatmapMetric = 'sinr' | 'rsrp' | 'throughput' | 'srv' | 'beam' | 'diff';
 
+export interface HfssCsvEntry {
+  id: string;
+  name: string;
+  valid: boolean;
+  error?: string;
+  sampleCount: number;
+  peakGainDb: number;
+  /** Bảng gain (dBi) theo góc azimuth -90..+90 bước 5° (37 mẫu) */
+  gainsDb: number[];
+}
+
 export interface CustomHfssPattern {
   name: string;
-  /** Bảng gain (dBi) theo góc azimuth ph (-90..90, bước 5° -> 37 mẫu) */
   azStepDeg: number;
   azMinDeg: number;
-  gainsDb: number[];
+  /**
+   * Danh sách pattern theo beam:
+   * - Nếu length === 1: 1 đồ thị đơn -> tự dịch góc sang 8 hướng Butler
+   * - Nếu length > 1 (tối đa 8): mỗi phần tử ứng trực tiếp với 1 beam Butler (0..7), không dịch góc giả lập
+   */
+  beamGainsDb: number[][];
 }
 
 export interface SimParams {

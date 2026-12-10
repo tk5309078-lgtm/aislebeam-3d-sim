@@ -31,8 +31,197 @@ export interface AgvLiveStats {
 }
 
 const WAREHOUSE_AISLES = Array.from({ length: 11 }, (_, i) => 4.0 + i * 4.5 + 1.2 + 1.65);
-const FACTORY_LANES_Y = [4.0, 24.0, 44.0]; // lối đi chính phân xưởng theo X
-const PORT_LANES_Y = [22.0, 65.5, 106.5, 152.0]; // lối xe container 25 m theo X
+const FACTORY_LANES_Y = [4.0, 24.0, 44.0];
+const PORT_LANES_Y = [22.0, 65.5, 106.5, 152.0];
+
+const CONTAINER_COLORS = [0x0284c7, 0xdc2626, 0x0d9488, 0xea580c, 0x4f46e5, 0x16a34a];
+
+/** Dựng mô hình AGV / AMR chi tiết, chân thật */
+function createRobotMesh(
+  isFactory: boolean,
+  ledMat: THREE.MeshBasicMaterial,
+  shared: {
+    darkMetal: THREE.Material;
+    rubber: THREE.Material;
+    rim: THREE.Material;
+    headlight: THREE.Material;
+    taillight: THREE.Material;
+    bumper: THREE.Material;
+    cardboard: THREE.Material;
+    binBlue: THREE.Material;
+    accentBody: THREE.Material;
+    lidar: THREE.Material;
+  }
+): THREE.Group {
+  const g = new THREE.Group();
+
+  // 4 bánh xe cao su + la-zăng
+  const wheelGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.11, 14);
+  wheelGeo.rotateZ(Math.PI / 2);
+  const rimGeo = new THREE.CylinderGeometry(0.075, 0.075, 0.12, 10);
+  rimGeo.rotateZ(Math.PI / 2);
+
+  for (const wx of [-0.46, 0.46]) {
+    for (const wz of [-0.44, 0.44]) {
+      const w = new THREE.Mesh(wheelGeo, shared.rubber);
+      w.position.set(wx, 0.14, wz);
+      const r = new THREE.Mesh(rimGeo, shared.rim);
+      r.position.set(wx, 0.14, wz);
+      g.add(w, r);
+    }
+  }
+
+  // Khung gầm công nghiệp + thân chính
+  const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.24, 1.38), shared.darkMetal);
+  chassis.position.y = 0.24;
+  chassis.castShadow = true;
+  g.add(chassis);
+
+  // Tấm vỏ trên có màu đặc trưng (cam AGV / xanh AMR)
+  const shell = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.12, 1.32), shared.accentBody);
+  shell.position.y = 0.4;
+  shell.castShadow = true;
+  g.add(shell);
+
+  // Cản an toàn vàng phía trước & sau
+  const frontBumper = new THREE.Mesh(new THREE.BoxGeometry(0.94, 0.09, 0.08), shared.bumper);
+  frontBumper.position.set(0, 0.19, 0.71);
+  const rearBumper = frontBumper.clone();
+  rearBumper.position.z = -0.71;
+  g.add(frontBumper, rearBumper);
+
+  // Đèn pha LED trắng phía trước (+Z) & đèn hậu đỏ phía sau (-Z)
+  for (const lx of [-0.32, 0.32]) {
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.06, 0.04), shared.headlight);
+    hl.position.set(lx, 0.34, 0.7);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.05, 0.04), shared.taillight);
+    tl.position.set(lx, 0.34, -0.7);
+    g.add(hl, tl);
+  }
+
+  // Cảm biến LiDAR ở mũi xe
+  const lidar = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.1, 12), shared.lidar);
+  lidar.position.set(0, 0.49, 0.52);
+  g.add(lidar);
+
+  // Hàng hoá chở trên lưng robot
+  if (isFactory) {
+    // Khay linh kiện công nghiệp AMR
+    const tray = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.26, 0.82), shared.binBlue);
+    tray.position.set(0, 0.59, -0.05);
+    tray.castShadow = true;
+    g.add(tray);
+  } else {
+    // Pallet + thùng hàng carton AGV kho
+    const pallet = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.07, 0.88), shared.darkMetal);
+    pallet.position.set(0, 0.49, -0.04);
+    const crate = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.44, 0.78), shared.cardboard);
+    crate.position.set(0, 0.74, -0.04);
+    crate.castShadow = true;
+    g.add(pallet, crate);
+  }
+
+  // Cột anten 5G + đèn tháp tín hiệu SINR
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.028, 0.48, 8), shared.rim);
+  mast.position.set(0.32, 0.68, -0.52);
+  const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.14, 12), ledMat);
+  beacon.position.set(0.32, 0.94, -0.52);
+  g.add(mast, beacon);
+
+  return g;
+}
+
+/** Dựng mô hình xe đầu kéo container 40 ft chân thật cho Cảng */
+function createTruckMesh(
+  idx: number,
+  ledMat: THREE.MeshBasicMaterial,
+  shared: {
+    darkMetal: THREE.Material;
+    rubber: THREE.Material;
+    rim: THREE.Material;
+    headlight: THREE.Material;
+    taillight: THREE.Material;
+    glass: THREE.Material;
+    cabRed: THREE.Material;
+  }
+): THREE.Group {
+  const g = new THREE.Group();
+  // Lưu ý: hướng di chuyển trong cảng là dọc +X (rotation.y = 0 -> mũi xe hướng +X)
+
+  // Sắt-xi rơ-moóc dài
+  const flatbed = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.45, 2.55), shared.darkMetal);
+  flatbed.position.set(-1.4, 1.05, 0);
+  flatbed.castShadow = true;
+  g.add(flatbed);
+
+  // Thùng container 40 ft trên rơ-moóc (màu sắc đa dạng)
+  const cMat = new THREE.MeshStandardMaterial({
+    color: CONTAINER_COLORS[idx % CONTAINER_COLORS.length],
+    roughness: 0.55,
+    metalness: 0.35,
+  });
+  const container = new THREE.Mesh(new THREE.BoxGeometry(10.8, 2.55, 2.46), cMat);
+  container.position.set(-1.8, 2.55, 0);
+  container.castShadow = true;
+  const cEdges = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(10.85, 2.6, 2.5)),
+    new THREE.LineBasicMaterial({ color: 0x0f172a, transparent: true, opacity: 0.45 })
+  );
+  cEdges.position.copy(container.position);
+  g.add(container, cEdges);
+
+  // Cabin đầu kéo phía trước (+X)
+  const cab = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.65, 2.5), shared.cabRed);
+  cab.position.set(5.3, 2.15, 0);
+  cab.castShadow = true;
+  g.add(cab);
+
+  // Mũi ca-pô
+  const hood = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.45, 2.42), shared.cabRed);
+  hood.position.set(7.15, 1.6, 0);
+  g.add(hood);
+
+  // Kính chắn gió đen bóng
+  const windshield = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.05, 2.2), shared.glass);
+  windshield.position.set(6.72, 2.65, 0);
+  g.add(windshield);
+
+  // Lưới tản nhiệt + đèn pha LED
+  const grille = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.95, 1.5), shared.rim);
+  grille.position.set(7.72, 1.55, 0);
+  g.add(grille);
+
+  for (const lz of [-0.92, 0.92]) {
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.32, 0.4), shared.headlight);
+    hl.position.set(7.72, 1.28, lz);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.3, 0.4), shared.taillight);
+    tl.position.set(-7.52, 1.1, lz);
+    g.add(hl, tl);
+  }
+
+  // 5 trục bánh xe lớn (2 trục đầu kéo + 3 trục rơ-moóc)
+  const wheelGeo = new THREE.CylinderGeometry(0.55, 0.55, 0.38, 14);
+  wheelGeo.rotateX(Math.PI / 2);
+  const rimGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.4, 10);
+  rimGeo.rotateX(Math.PI / 2);
+
+  for (const wx of [-6.2, -4.8, -3.4, 4.1, 6.7]) {
+    for (const wz of [-1.2, 1.2]) {
+      const w = new THREE.Mesh(wheelGeo, shared.rubber);
+      w.position.set(wx, 0.55, wz);
+      const r = new THREE.Mesh(rimGeo, shared.rim);
+      r.position.set(wx, 0.55, wz);
+      g.add(w, r);
+    }
+  }
+
+  // Đèn tín hiệu 5G SINR trên nóc cabin
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.45, 12, 12), ledMat);
+  beacon.position.set(5.3, 3.85, 0);
+  g.add(beacon);
+
+  return g;
+}
 
 export class AgvSystem {
   public readonly root = new THREE.Group();
@@ -63,39 +252,32 @@ export class AgvSystem {
     this.vehicles.length = 0;
 
     const isPort = scenario === 'port';
-    const chassisMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4, metalness: 0.6 });
-    const topMat = new THREE.MeshStandardMaterial({
-      color: isPort ? 0xe11d48 : scenario === 'factory' ? 0x0284c7 : 0xf59e0b,
-      roughness: 0.45,
-      metalness: 0.25,
-    });
-    const mastMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.3, metalness: 0.8 });
+    const isFactory = scenario === 'factory';
+
+    const shared = {
+      darkMetal: new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.42, metalness: 0.65 }),
+      rubber: new THREE.MeshStandardMaterial({ color: 0x090d16, roughness: 0.92, metalness: 0.05 }),
+      rim: new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.35, metalness: 0.8 }),
+      headlight: new THREE.MeshBasicMaterial({ color: 0xf8fafc }),
+      taillight: new THREE.MeshBasicMaterial({ color: 0xef4444 }),
+      bumper: new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.45, metalness: 0.2 }),
+      cardboard: new THREE.MeshStandardMaterial({ color: 0xb48a5a, roughness: 0.85, metalness: 0.05 }),
+      binBlue: new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.45, metalness: 0.3 }),
+      accentBody: new THREE.MeshStandardMaterial({
+        color: isFactory ? 0x38bdf8 : 0xf97316,
+        roughness: 0.38,
+        metalness: 0.35,
+      }),
+      lidar: new THREE.MeshStandardMaterial({ color: 0x020617, roughness: 0.2, metalness: 0.85 }),
+      glass: new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.12, metalness: 0.9 }),
+      cabRed: new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.35, metalness: 0.4 }),
+    };
 
     for (let i = 0; i < count; i++) {
-      const g = new THREE.Group();
       const ledMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
-
-      if (isPort) {
-        // Xe đầu kéo container (cabin cao ~2.6 m, anten 1.8 m)
-        const trailer = new THREE.Mesh(new THREE.BoxGeometry(9.5, 1.5, 2.5), chassisMat);
-        trailer.position.set(-1.5, 0.85, 0);
-        const cab = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.6, 2.5), topMat);
-        cab.position.set(4.5, 1.4, 0);
-        const led = new THREE.Mesh(new THREE.SphereGeometry(0.55, 10, 10), ledMat);
-        led.position.set(4.5, 3.3, 0);
-        g.add(trailer, cab, led);
-      } else {
-        // AGV / AMR
-        const base = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.32, 1.35), chassisMat);
-        base.position.y = 0.18;
-        const deck = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.14, 1.15), topMat);
-        deck.position.y = 0.41;
-        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.25, 8), mastMat);
-        mast.position.y = 0.55;
-        const led = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 10), ledMat);
-        led.position.y = 0.74;
-        g.add(base, deck, mast, led);
-      }
+      const g = isPort
+        ? createTruckMesh(i, ledMat, shared)
+        : createRobotMesh(isFactory, ledMat, shared);
 
       let x = 10;
       let y = 10;
@@ -186,10 +368,10 @@ export class AgvSystem {
             }
           }
         } else {
-          // Phân xưởng & Cảng: chạy dọc theo X trên các lối chính, đổi lối ở 2 đầu
-          const maxX = this.scenario === 'port' ? 286 : 91;
-          const minX = this.scenario === 'port' ? 14 : 5;
+          const maxX = this.scenario === 'port' ? 284 : 91;
+          const minX = this.scenario === 'port' ? 16 : 5;
           const lanes = this.scenario === 'port' ? PORT_LANES_Y : FACTORY_LANES_Y;
+          const isPort = this.scenario === 'port';
 
           if (v.state === 'main') {
             v.x += v.dir * step;
@@ -199,7 +381,8 @@ export class AgvSystem {
               v.targetLane = (v.laneIdx + 1 + Math.floor(Math.random() * (lanes.length - 1))) % lanes.length;
               v.targetCoord = lanes[v.targetLane];
             }
-            v.mesh.rotation.y = v.dir > 0 ? 0 : Math.PI;
+            // Truck model faces +X at rotY=0; Robot model faces +Z at rotY=0 -> +X at rotY=+PI/2
+            v.mesh.rotation.y = isPort ? (v.dir > 0 ? 0 : Math.PI) : v.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
           } else {
             const dy = v.targetCoord - v.y;
             if (Math.abs(dy) <= step) {
@@ -209,7 +392,7 @@ export class AgvSystem {
               v.state = 'main';
             } else {
               v.y += Math.sign(dy) * step;
-              v.mesh.rotation.y = dy > 0 ? -Math.PI / 2 : Math.PI / 2;
+              v.mesh.rotation.y = isPort ? (dy > 0 ? -Math.PI / 2 : Math.PI / 2) : dy > 0 ? 0 : Math.PI;
             }
           }
         }
@@ -274,7 +457,7 @@ export class AgvSystem {
       }
 
       const [ax, ay, az] = physToThree(ant.x, ant.y, ant.z);
-      const [ux, uy, uz] = physToThree(target.x, target.y, this.ueHeight + 0.3);
+      const [ux, uy, uz] = physToThree(target.x, target.y, this.scenario === 'port' ? 3.6 : 0.95);
       const color = target.sinrDb >= 10 ? 0x22c55e : target.sinrDb >= 3 ? 0xfacc15 : 0xef4444;
       const line = new THREE.Line(
         new THREE.BufferGeometry().setFromPoints([

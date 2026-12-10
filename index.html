@@ -40,8 +40,8 @@
         <option value="uniform">Đều v7 (−4.5 dB)</option>
         <option value="hfss">CSV HFSS (chưa nạp)</option>
       </select>
-      <button class="tool-btn" id="btnLoadHfss" title="Nạp pattern CSV từ HFSS (θ/φ, gain dBi)">📡 HFSS</button>
-      <input type="file" id="fileHfssCsv" accept=".csv,.txt" hidden />
+      <button class="tool-btn" id="btnLoadHfss" title="Quản lý & nạp nhóm file CSV từ HFSS (1–8 beam)">📡 HFSS</button>
+      <input type="file" id="fileHfssCsv" accept=".csv,.txt" multiple hidden />
     </div>
 
     <!-- Công cụ kiểu Revit -->
@@ -242,6 +242,31 @@
     <span>Phím tắt: <b>M</b> Chọn/Kéo · <b>R</b> Xoay · <b>Del</b> Xoá · <b>Ctrl+Z/Y</b> Undo/Redo · <b>Ctrl+Click</b> Chọn nhiều · <b>Shift+Click</b> Đo tia</span>
     <span id="fpsCounter">-- FPS</span>
   </footer>
+
+  <!-- Modal Quản lý Nhóm File CSV HFSS (1–8 beam) -->
+  <div id="hfssModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <div class="modal-title">📡 Quản lý Pattern CSV HFSS (Quét 1–8 Beam)</div>
+          <div class="modal-sub">Tải lên 1 file đơn (tự xoay 8 hướng) hoặc chọn cùng lúc tối đa 8 file CSV (Beam 1 → Beam 8) mà không cần sửa file.</div>
+        </div>
+        <button id="btnCloseHfss" class="tool-btn">✕</button>
+      </div>
+      <div class="modal-actions">
+        <button id="btnPickHfssFiles" class="primary-btn">+ Chọn file CSV (nhiều file)</button>
+        <button id="btnClearHfssErrors" class="tool-btn">🧹 Xoá file lỗi</button>
+        <button id="btnClearHfssAll" class="tool-btn danger">✕ Xoá tất cả</button>
+      </div>
+      <div id="hfssList" class="hfss-list">
+        <p class="hint">Chưa có file CSV nào. Bấm <b>+ Chọn file CSV</b> để tải nhóm file từ HFSS.</p>
+      </div>
+      <div class="modal-footer">
+        <span id="hfssSummary" class="mono muted">0 file hợp lệ · 0 file lỗi</span>
+        <button id="btnApplyHfss" class="primary-btn">Áp dụng &amp; Mô phỏng</button>
+      </div>
+    </div>
+  </div>
 
   <script type="module" src="/src/main.ts"></script>
 </body>
