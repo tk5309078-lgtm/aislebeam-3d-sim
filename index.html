@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AisleBeam5G · Mô phỏng Nhà kho 3D</title>
+  <link rel="stylesheet" href="style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="viewport"></div>
+
+  <!-- Header HUD -->
+  <header class="hud-header">
+    <div class="brand">
+      <span class="badge-dot"></span>
+      <div>
+        <h1>AisleBeam5G · Nhà kho 3D</h1>
+        <p class="subtitle">Kho 60 × 40 × 10 m · 12 dãy kệ · 11 lối đi · 3 nút AisleBeam vs 3 Cell trần (v7)</p>
+      </div>
+    </div>
+    <div class="phase-pill">Giai đoạn 1 · Hình học &amp; Vị trí nút</div>
+  </header>
+
+  <!-- Control Panel -->
+  <aside class="control-panel" id="panel">
+    <div class="panel-header">
+      <span>Điều khiển hiển thị</span>
+      <button id="btnTogglePanel" class="icon-btn" title="Thu gọn / Mở rộng">−</button>
+    </div>
+
+    <div class="panel-body" id="panelBody">
+      <!-- Antenna mode -->
+      <section class="section">
+        <div class="section-title">Chế độ anten</div>
+        <div class="segmented" id="modeSwitch">
+          <button data-mode="aislebeam" class="active">AisleBeam (3)</button>
+          <button data-mode="ceiling">Cell trần (3)</button>
+          <button data-mode="both">Cả hai</button>
+        </div>
+      </section>
+
+      <!-- Camera presets -->
+      <section class="section">
+        <div class="section-title">Góc nhìn Camera</div>
+        <div class="btn-grid">
+          <button class="preset-btn active" data-cam="overview">Toàn cảnh 3D</button>
+          <button class="preset-btn" data-cam="top">Từ trên xuống</button>
+          <button class="preset-btn" data-cam="wall">Tường AisleBeam</button>
+          <button class="preset-btn" data-cam="aisle">Dọc lối đi</button>
+        </div>
+      </section>
+
+      <!-- Visibility toggles -->
+      <section class="section">
+        <div class="section-title">Lớp hiển thị</div>
+        <label class="toggle-row">
+          <input type="checkbox" id="chkBoresight" checked />
+          <span>Tia hướng trục chính (chúc 25°)</span>
+        </label>
+        <label class="toggle-row">
+          <input type="checkbox" id="chkWalls" checked />
+          <span>Khung tường &amp; trần kho (10 m)</span>
+        </label>
+        <label class="toggle-row">
+          <input type="checkbox" id="chkCargo" checked />
+          <span>Hàng hoá trên kệ (8 m)</span>
+        </label>
+        <label class="toggle-row">
+          <input type="checkbox" id="chkLabels" checked />
+          <span>Nhãn nút &amp; số lối đi</span>
+        </label>
+      </section>
+
+      <!-- Specs summary -->
+      <section class="section specs">
+        <div class="section-title">Thông số hình học (Report v7)</div>
+        <div class="spec-grid">
+          <div class="spec-item">
+            <span class="spec-label">Kích thước kho</span>
+            <span class="spec-val">60 × 40 × 10 m</span>
+          </div>
+          <div class="spec-item">
+            <span class="spec-label">12 dãy kệ</span>
+            <span class="spec-val">1.2 × 28 × 8 m</span>
+          </div>
+          <div class="spec-item">
+            <span class="spec-label">11 lối đi</span>
+            <span class="spec-val">Rộng 3.3 m</span>
+          </div>
+          <div class="spec-item">
+            <span class="spec-label">3 nút AisleBeam</span>
+            <span class="spec-val">z = 9.5 m · −25°</span>
+          </div>
+          <div class="spec-item full">
+            <span class="spec-label">Toạ độ X (3 nút)</span>
+            <span class="spec-val">11.35 / 29.35 / 47.35 m</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Legend -->
+      <section class="section legend">
+        <div class="legend-item"><span class="swatch swatch-ab"></span> Nút AisleBeam 2×8 (y = 0.3 m, z = 9.5 m)</div>
+        <div class="legend-item"><span class="swatch swatch-sc"></span> Small cell trần (y = 19.0 m, z = 9.5 m)</div>
+        <div class="legend-item"><span class="swatch swatch-rack"></span> Kệ chứa hàng kim loại (cao 8 m)</div>
+      </section>
+    </div>
+  </aside>
+
+  <!-- Footer hint -->
+  <footer class="hud-footer">
+    <span>Chuột trái: Xoay · Chuột phải: Kéo · Cuộn: Thu phóng</span>
+    <span id="fpsCounter">-- FPS</span>
+  </footer>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
