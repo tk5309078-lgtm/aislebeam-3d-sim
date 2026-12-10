@@ -12,6 +12,7 @@ import {
   fsplDb,
   gainAisleBeam,
   gainCeiling,
+  gainMacro,
   makeFrame,
   throughputMbps,
   type AntennaFrame,
@@ -27,10 +28,11 @@ interface BoxAABB {
   penDb: number;
   refDb: number;
   isRack: boolean;
+  isContainer: boolean;
 }
 
 interface PlaneFace {
-  axis: 0 | 2; // 0 = X plane (rack face), 2 = Z plane (floor)
+  axis: 0 | 1 | 2; // 0 = X plane, 1 = Y plane (container walls), 2 = Z plane (floor)
   coord: number;
   normalSign: -1 | 1;
   lo1: number;
@@ -42,7 +44,7 @@ interface PlaneFace {
 
 interface SimRequest {
   type: 'simulate';
-  warehouse: { width: number; depth: number; height: number };
+  warehouse: { width: number; depth: number; height: number; outdoor?: boolean };
   objects: SceneBoxObject[];
   antennas: AntennaNode[];
   params: SimParams;
@@ -52,7 +54,7 @@ interface InspectRequest {
   type: 'inspect';
   x: number;
   y: number;
-  warehouse: { width: number; depth: number; height: number };
+  warehouse: { width: number; depth: number; height: number; outdoor?: boolean };
   objects: SceneBoxObject[];
   antennas: AntennaNode[];
   params: SimParams;
@@ -61,27 +63,29 @@ interface InspectRequest {
 type WorkerRequest = SimRequest | InspectRequest;
 
 function toAABBs(objects: SceneBoxObject[], rackPenOverride: number): BoxAABB[] {
-  return objects.map((o) => {
-    const rad = (o.rotZDeg * Math.PI) / 180;
-    const c = Math.abs(Math.cos(rad));
-    const s = Math.abs(Math.sin(rad));
-    const hx = (o.width * c + o.depth * s) / 2;
-    const hy = (o.width * s + o.depth * c) / 2;
-    return {
-      x0: o.x - hx,
-      x1: o.x + hx,
-      y0: o.y - hy,
-      y1: o.y + hy,
-      z0: o.z,
-      z1: o.z + o.height,
-      penDb: o.kind === 'rack' ? rackPenOverride : o.penetrationDb,
-      refDb: o.reflectionDb,
-      isRack: o.kind === 'rack',
-    };
-  });
+  return objects
+    .filter((o) => !o.decorativeOnly)
+    .map((o) => {
+      const rad = (o.rotZDeg * Math.PI) / 180;
+      const c = Math.abs(Math.cos(rad));
+      const s = Math.abs(Math.sin(rad));
+      const hx = (o.width * c + o.depth * s) / 2;
+      const hy = (o.width * s + o.depth * c) / 2;
+      return {
+        x0: o.x - hx,
+        x1: o.x + hx,
+        y0: o.y - hy,
+        y1: o.y + hy,
+        z0: o.z,
+        z1: o.z + o.height,
+        penDb: o.kind === 'rack' ? rackPenOverride : o.penetrationDb,
+        refDb: o.reflectionDb,
+        isRack: o.kind === 'rack',
+        isContainer: o.kind === 'container',
+      };
+    });
 }
 
-/** Tính tổng suy hao xuyên qua các hộp cắt bởi đoạn thẳng A -> B */
 function segmentPenetrationLoss(
   ax: number,
   ay: number,
@@ -99,7 +103,6 @@ function segmentPenetrationLoss(
 
   for (let i = 0; i < boxes.length; i++) {
     const b = boxes[i];
-    // Quick bounding reject
     if (ax < b.x0 && bx < b.x0) continue;
     if (ax > b.x1 && bx > b.x1) continue;
     if (ay < b.y0 && by < b.y0) continue;
@@ -110,7 +113,6 @@ function segmentPenetrationLoss(
     let t0 = 0;
     let t1 = 1;
 
-    // X slab
     if (Math.abs(dx) < 1e-9) {
       if (ax <= b.x0 || ax >= b.x1) continue;
     } else {
@@ -127,7 +129,6 @@ function segmentPenetrationLoss(
       if (t1 - t0 <= 1e-3) continue;
     }
 
-    // Y slab
     if (Math.abs(dy) < 1e-9) {
       if (ay <= b.y0 || ay >= b.y1) continue;
     } else {
@@ -144,7 +145,6 @@ function segmentPenetrationLoss(
       if (t1 - t0 <= 1e-3) continue;
     }
 
-    // Z slab
     if (Math.abs(dz) < 1e-9) {
       if (az <= b.z0 || az >= b.z1) continue;
     } else {
@@ -164,50 +164,32 @@ function segmentPenetrationLoss(
     if (t1 - t0 > 1e-3) {
       lossDb += b.penDb;
       count++;
+      if (lossDb >= 70) break; // đã chắn hoàn toàn
     }
   }
   return { lossDb, count };
 }
 
-/** Xây danh sách mặt phẳng phản xạ (mặt trái/phải kệ + sàn) */
 function buildPlanes(boxes: BoxAABB[], w: number, d: number, floorRefDb: number): PlaneFace[] {
   const planes: PlaneFace[] = [];
   for (const b of boxes) {
-    planes.push({
-      axis: 0,
-      coord: b.x0,
-      normalSign: -1,
-      lo1: b.y0,
-      hi1: b.y1,
-      lo2: b.z0,
-      hi2: b.z1,
-      refDb: b.refDb,
-    });
-    planes.push({
-      axis: 0,
-      coord: b.x1,
-      normalSign: 1,
-      lo1: b.y0,
-      hi1: b.y1,
-      lo2: b.z0,
-      hi2: b.z1,
-      refDb: b.refDb,
-    });
+    if (b.isRack) {
+      planes.push(
+        { axis: 0, coord: b.x0, normalSign: -1, lo1: b.y0, hi1: b.y1, lo2: b.z0, hi2: b.z1, refDb: b.refDb },
+        { axis: 0, coord: b.x1, normalSign: 1, lo1: b.y0, hi1: b.y1, lo2: b.z0, hi2: b.z1, refDb: b.refDb }
+      );
+    } else if (b.isContainer) {
+      // Container xếp dọc X -> mặt dài là mặt Y (y0 và y1) phản xạ dọc lối xe!
+      planes.push(
+        { axis: 1, coord: b.y0, normalSign: -1, lo1: b.x0, hi1: b.x1, lo2: b.z0, hi2: b.z1, refDb: b.refDb },
+        { axis: 1, coord: b.y1, normalSign: 1, lo1: b.x0, hi1: b.x1, lo2: b.z0, hi2: b.z1, refDb: b.refDb }
+      );
+    }
   }
-  planes.push({
-    axis: 2,
-    coord: 0,
-    normalSign: 1,
-    lo1: 0,
-    hi1: w,
-    lo2: 0,
-    hi2: d,
-    refDb: floorRefDb,
-  });
+  planes.push({ axis: 2, coord: 0, normalSign: 1, lo1: 0, hi1: w, lo2: 0, hi2: d, refDb: floorRefDb });
   return planes;
 }
 
-/** Kiểm tra phản xạ ảnh bậc 1 trên 1 mặt phẳng */
 function traceSingleReflection(
   tx: number,
   ty: number,
@@ -218,32 +200,37 @@ function traceSingleReflection(
   pl: PlaneFace
 ): { qx: number; qy: number; qz: number; L: number } | null {
   if (pl.axis === 2) {
-    // Floor z = 0
     if (tz <= 1e-5 || pz <= 1e-5) return null;
     const t = tz / (tz + pz);
     const qx = tx + t * (px - tx);
     const qy = ty + t * (py - ty);
     if (qx < pl.lo1 || qx > pl.hi1 || qy < pl.lo2 || qy > pl.hi2) return null;
-    const dx = px - tx;
-    const dy = py - ty;
-    const dz = pz + tz;
-    return { qx, qy, qz: 0, L: Math.hypot(dx, dy, dz) };
+    return { qx, qy, qz: 0, L: Math.hypot(px - tx, py - ty, pz + tz) };
   }
 
-  // X plane (rack face)
   const s = pl.normalSign;
-  if ((tx - pl.coord) * s <= 1e-4 || (px - pl.coord) * s <= 1e-4) return null;
-  const ix = 2 * pl.coord - tx;
-  const t = (pl.coord - ix) / (px - ix);
+  if (pl.axis === 0) {
+    if ((tx - pl.coord) * s <= 1e-4 || (px - pl.coord) * s <= 1e-4) return null;
+    const ix = 2 * pl.coord - tx;
+    const t = (pl.coord - ix) / (px - ix);
+    if (t <= 1e-5 || t >= 1 - 1e-5) return null;
+    const qy = ty + t * (py - ty);
+    const qz = tz + t * (pz - tz);
+    if (qy < pl.lo1 || qy > pl.hi1 || qz < pl.lo2 || qz > pl.hi2) return null;
+    return { qx: pl.coord, qy, qz, L: Math.hypot(px - ix, py - ty, pz - tz) };
+  }
+
+  // axis === 1 (Y plane, container side)
+  if ((ty - pl.coord) * s <= 1e-4 || (py - pl.coord) * s <= 1e-4) return null;
+  const iy = 2 * pl.coord - ty;
+  const t = (pl.coord - iy) / (py - iy);
   if (t <= 1e-5 || t >= 1 - 1e-5) return null;
-  const qy = ty + t * (py - ty);
+  const qx = tx + t * (px - tx);
   const qz = tz + t * (pz - tz);
-  if (qy < pl.lo1 || qy > pl.hi1 || qz < pl.lo2 || qz > pl.hi2) return null;
-  const L = Math.hypot(px - ix, py - ty, pz - tz);
-  return { qx: pl.coord, qy, qz, L };
+  if (qx < pl.lo1 || qx > pl.hi1 || qz < pl.lo2 || qz > pl.hi2) return null;
+  return { qx, qy: pl.coord, qz, L: Math.hypot(px - tx, py - iy, pz - tz) };
 }
 
-/** Phản xạ bậc 2 giữa 2 mặt kệ đối diện trong cùng 1 lối đi (waveguide bounce) */
 function traceDoubleAisleReflection(
   tx: number,
   ty: number,
@@ -275,15 +262,13 @@ function traceDoubleAisleReflection(
   const q1z = tz + t1 * (q2z - tz);
   if (q1y < p1.lo1 || q1y > p1.hi1 || q1z < p1.lo2 || q1z > p1.hi2) return null;
 
-  const L = Math.hypot(px - i2x, py - ty, pz - tz);
   return {
     q1: [p1.coord, q1y, q1z],
     q2: [p2.coord, q2y, q2z],
-    L,
+    L: Math.hypot(px - i2x, py - ty, pz - tz),
   };
 }
 
-/** PRNG cố định cho Monte Carlo */
 function mulberry32(seed: number): () => number {
   let a = seed;
   return () => {
@@ -304,7 +289,6 @@ function percentile(sorted: Float32Array | number[], p: number): number {
   return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
 }
 
-/** Tính công suất thu tuyến tính (mW) cho từng beam của 1 anten tại 1 điểm P */
 function computePointPowers(
   ant: AntennaNode,
   frame: AntennaFrame | null,
@@ -312,16 +296,16 @@ function computePointPowers(
   py: number,
   pz: number,
   boxes: BoxAABB[],
-  rackPlanes: PlaneFace[],
+  wallPlanes: PlaneFace[],
   floorPlane: PlaneFace,
   aislePairs: [PlaneFace, PlaneFace][],
   params: SimParams,
   outBeamPow: Float64Array,
   collectRays?: RayPath[]
 ): void {
-  const nBeams = ant.type === 'aislebeam' ? 8 : 1;
   outBeamPow.fill(0);
   const effPt = ant.type === 'aislebeam' ? ant.txPowerDbm - params.circuitLossDb : ant.txPowerDbm;
+  const customPat = params.useCustomPattern ? params.customPattern : null;
 
   const addPath = (
     dirX: number,
@@ -345,21 +329,20 @@ function computePointPowers(
       const rxDbm = effPt + g - pathLoss;
       outBeamPow[0] += Math.pow(10, rxDbm / 10);
       if (collectRays && pts) {
-        collectRays.push({
-          points: pts,
-          rxPowerDbm: rxDbm,
-          nPen,
-          nRackRef,
-          nFloorRef,
-          nodeId: ant.id,
-          beamIdx: 0,
-        });
+        collectRays.push({ points: pts, rxPowerDbm: rxDbm, nPen, nRackRef, nFloorRef, nodeId: ant.id, beamIdx: 0 });
+      }
+    } else if (ant.type === 'macro' && frame) {
+      const g = gainMacro(ux, uy, uz, frame);
+      const rxDbm = effPt + g - pathLoss;
+      outBeamPow[0] += Math.pow(10, rxDbm / 10);
+      if (collectRays && pts) {
+        collectRays.push({ points: pts, rxPowerDbm: rxDbm, nPen, nRackRef, nFloorRef, nodeId: ant.id, beamIdx: 0 });
       }
     } else if (frame) {
       let bestDbm = -999;
       let bestB = 0;
       for (let b = 0; b < 8; b++) {
-        const g = gainAisleBeam(ux, uy, uz, frame, b, params.taperMode);
+        const g = gainAisleBeam(ux, uy, uz, frame, b, params.taperMode, customPat);
         const rxDbm = effPt + g - pathLoss;
         outBeamPow[b] += Math.pow(10, rxDbm / 10);
         if (rxDbm > bestDbm) {
@@ -368,15 +351,7 @@ function computePointPowers(
         }
       }
       if (collectRays && pts) {
-        collectRays.push({
-          points: pts,
-          rxPowerDbm: bestDbm,
-          nPen,
-          nRackRef,
-          nFloorRef,
-          nodeId: ant.id,
-          beamIdx: bestB,
-        });
+        collectRays.push({ points: pts, rxPowerDbm: bestDbm, nPen, nRackRef, nFloorRef, nodeId: ant.id, beamIdx: bestB });
       }
     }
   };
@@ -385,13 +360,12 @@ function computePointPowers(
   const ddx = px - ant.x;
   const ddy = py - ant.y;
   const ddz = pz - ant.z;
-  const distDirect = Math.hypot(ddx, ddy, ddz);
   const pen0 = segmentPenetrationLoss(ant.x, ant.y, ant.z, px, py, pz, boxes);
   addPath(
     ddx,
     ddy,
     ddz,
-    distDirect,
+    Math.hypot(ddx, ddy, ddz),
     pen0.lossDb,
     collectRays ? [[ant.x, ant.y, ant.z], [px, py, pz]] : undefined,
     pen0.count,
@@ -405,14 +379,10 @@ function computePointPowers(
     if (fl) {
       const p1 = segmentPenetrationLoss(ant.x, ant.y, ant.z, fl.qx, fl.qy, fl.qz, boxes);
       const p2 = segmentPenetrationLoss(fl.qx, fl.qy, fl.qz, px, py, pz, boxes);
-      const d1x = fl.qx - ant.x;
-      const d1y = fl.qy - ant.y;
-      const d1z = fl.qz - ant.z;
-      const l1 = Math.hypot(d1x, d1y, d1z);
       addPath(
-        d1x,
-        d1y,
-        d1z,
+        fl.qx - ant.x,
+        fl.qy - ant.y,
+        fl.qz - ant.z,
         fl.L,
         floorPlane.refDb + p1.lossDb + p2.lossDb,
         collectRays ? [[ant.x, ant.y, ant.z], [fl.qx, fl.qy, fl.qz], [px, py, pz]] : undefined,
@@ -420,13 +390,15 @@ function computePointPowers(
         0,
         1
       );
-      void l1;
     }
 
-    // 3. Phản xạ bậc 1 trên các mặt kệ lân cận (chỉ xét mặt kệ gần X của điểm P trong phạm vi 9 m để tối ưu tốc độ)
-    for (let i = 0; i < rackPlanes.length; i++) {
-      const pl = rackPlanes[i];
-      if (Math.abs(pl.coord - px) > 9.5 && Math.abs(pl.coord - ant.x) > 9.5) continue;
+    // 3. Phản xạ bậc 1 trên mặt kệ (X) hoặc mặt container (Y) lân cận
+    const maxNear = params.outdoor ? 32 : 9.5;
+    for (let i = 0; i < wallPlanes.length; i++) {
+      const pl = wallPlanes[i];
+      const pCoord = pl.axis === 0 ? px : py;
+      const aCoord = pl.axis === 0 ? ant.x : ant.y;
+      if (Math.abs(pl.coord - pCoord) > maxNear && Math.abs(pl.coord - aCoord) > maxNear) continue;
       const hit = traceSingleReflection(ant.x, ant.y, ant.z, px, py, pz, pl);
       if (!hit) continue;
       const p1 = segmentPenetrationLoss(ant.x, ant.y, ant.z, hit.qx, hit.qy, hit.qz, boxes);
@@ -447,11 +419,10 @@ function computePointPowers(
     }
   }
 
-  // 4. Phản xạ bậc 2 trong cùng lối đi (waveguide bounce giữa 2 mặt kệ đối diện)
-  if (params.maxBounces >= 2) {
+  // 4. Phản xạ bậc 2 trong lối đi kệ (nhà kho)
+  if (params.maxBounces >= 2 && aislePairs.length > 0) {
     for (let a = 0; a < aislePairs.length; a++) {
       const [leftFace, rightFace] = aislePairs[a];
-      // Chỉ tính cho điểm P nằm trong lối đi này
       if (px <= leftFace.coord || px >= rightFace.coord) continue;
       for (const [f1, f2] of [
         [leftFace, rightFace],
@@ -479,38 +450,19 @@ function computePointPowers(
       break;
     }
   }
-
-  void nBeams;
 }
 
 function buildAislePairs(boxes: BoxAABB[]): [PlaneFace, PlaneFace][] {
-  const racks = boxes.filter((b) => b.isRack).sort((a, b) => a.x0 - b.x0);
+  const racks = boxes.filter((b) => b.isRack && b.y1 - b.y0 >= 20).sort((a, b) => a.x0 - b.x0);
   const pairs: [PlaneFace, PlaneFace][] = [];
   for (let i = 0; i < racks.length - 1; i++) {
     const rA = racks[i];
     const rB = racks[i + 1];
     if (rB.x0 - rA.x1 > 0.5 && rB.x0 - rA.x1 < 8.0) {
-      const fRight: PlaneFace = {
-        axis: 0,
-        coord: rA.x1,
-        normalSign: 1,
-        lo1: rA.y0,
-        hi1: rA.y1,
-        lo2: rA.z0,
-        hi2: rA.z1,
-        refDb: rA.refDb,
-      };
-      const fLeft: PlaneFace = {
-        axis: 0,
-        coord: rB.x0,
-        normalSign: -1,
-        lo1: rB.y0,
-        hi1: rB.y1,
-        lo2: rB.z0,
-        hi2: rB.z1,
-        refDb: rB.refDb,
-      };
-      pairs.push([fRight, fLeft]);
+      pairs.push([
+        { axis: 0, coord: rA.x1, normalSign: 1, lo1: rA.y0, hi1: rA.y1, lo2: rA.z0, hi2: rA.z1, refDb: rA.refDb },
+        { axis: 0, coord: rB.x0, normalSign: -1, lo1: rB.y0, hi1: rB.y1, lo2: rB.z0, hi2: rB.z1, refDb: rB.refDb },
+      ]);
     }
   }
   return pairs;
@@ -528,11 +480,12 @@ function runSimulation(req: SimRequest): SimResult {
   const boxes = toAABBs(objects, params.rackPenetrationDb);
   const allPlanes = buildPlanes(boxes, warehouse.width, warehouse.depth, params.floorReflectionDb);
   const floorPlane = allPlanes[allPlanes.length - 1];
-  const rackPlanes = allPlanes.slice(0, allPlanes.length - 1);
+  const wallPlanes = allPlanes.slice(0, allPlanes.length - 1);
   const aislePairs = buildAislePairs(boxes);
 
   const inRack = new Uint8Array(N);
   const aisleMask = new Uint8Array(N);
+  const isDefaultWarehouse = warehouse.width === 60 && warehouse.depth === 40;
 
   for (let iy = 0; iy < ny; iy++) {
     const py = (iy + 0.5) * step;
@@ -548,8 +501,13 @@ function runSimulation(req: SimRequest): SimResult {
         }
       }
       inRack[idx] = inside;
-      if (!inside && py > 5 && py < 33) {
-        aisleMask[idx] = 1;
+      if (!inside) {
+        if (isDefaultWarehouse) {
+          if (py > 5 && py < 33) aisleMask[idx] = 1;
+        } else {
+          // Phân xưởng & Cảng: toàn bộ khu vực lưu thông không bị vật cản chiếm chỗ
+          aisleMask[idx] = 1;
+        }
       }
     }
   }
@@ -561,16 +519,14 @@ function runSimulation(req: SimRequest): SimResult {
   const nodeIds = activeAnts.map((a) => a.id);
   const nodeBeamCounts = activeAnts.map((a) => (a.type === 'aislebeam' ? 8 : 1));
   const frames = activeAnts.map((a) =>
-    a.type === 'aislebeam' ? makeFrame(a.azimuthDeg, a.downtiltDeg) : null
+    a.type === 'aislebeam' || a.type === 'macro' ? makeFrame(a.azimuthDeg, a.downtiltDeg) : null
   );
 
-  // Store per-node beam powers: nodePowers[j][b * N + idx]
   const nodePowers: Float32Array[] = activeAnts.map((a) =>
     new Float32Array((a.type === 'aislebeam' ? 8 : 1) * N)
   );
   const bestNodePow = activeAnts.map(() => new Float32Array(N));
   const bestNodeBeam = activeAnts.map(() => new Int16Array(N));
-
   const tmpPow = new Float64Array(8);
 
   for (let j = 0; j < nNodes; j++) {
@@ -594,7 +550,7 @@ function runSimulation(req: SimRequest): SimResult {
           py,
           params.ueHeightM,
           boxes,
-          rackPlanes,
+          wallPlanes,
           floorPlane,
           aislePairs,
           params,
@@ -650,11 +606,11 @@ function runSimulation(req: SimRequest): SimResult {
         agv30PctGe5Mbps: 0,
         computeMs: Math.round(performance.now() - t0),
         modeLabel: 'Chưa bật anten',
+        vehicleCount: params.vehicleCount,
       },
     };
   }
 
-  // Determine serving node & beam at every grid point
   for (let idx = 0; idx < N; idx++) {
     if (inRack[idx]) continue;
     let bestS = -1;
@@ -671,7 +627,6 @@ function runSimulation(req: SimRequest): SimResult {
     rsrp[idx] = 10 * Math.log10(Math.max(bestS, 1e-18));
   }
 
-  // Interference calculation matching ref/sim/sim7.py (beam_cov & omni_sinr)
   const rng = mulberry32(42);
   const nodeInterfDraws: number[][] = [];
   for (let j = 0; j < nNodes; j++) {
@@ -700,7 +655,7 @@ function runSimulation(req: SimRequest): SimResult {
 
     for (let j = 0; j < nNodes; j++) {
       if (j === jSrv) continue;
-      if (activeAnts[j].type === 'ceiling') {
+      if (activeAnts[j].type !== 'aislebeam') {
         I += bestNodePow[j][idx];
       } else {
         const draws = nodeInterfDraws[j];
@@ -723,7 +678,6 @@ function runSimulation(req: SimRequest): SimResult {
     if (aisleMask[idx]) aisleIndices.push(idx);
   }
 
-  // KPI trên diện tích lối đi
   const aisleSinr = new Float32Array(aisleIndices.length);
   const aisleTput = new Float32Array(aisleIndices.length);
   let cntGt10 = 0;
@@ -741,23 +695,22 @@ function runSimulation(req: SimRequest): SimResult {
   const sinrMedDb = percentile(aisleSinr, 50);
   const tputP5SingleMbps = percentile(aisleTput, 5);
 
-  // Monte Carlo 30 AGV (60 vòng, chia tài nguyên theo số AGV cùng nút như sim6.py)
+  const nVeh = Math.max(1, params.vehicleCount || 30);
   const agvTputs: number[] = [];
-  if (aisleIndices.length >= 30) {
+  if (aisleIndices.length >= nVeh) {
     const mcRng = mulberry32(7);
     const nTrials = 60;
-    const nAgv = 30;
     const nodeCounts = new Int32Array(nNodes);
-    const agvPts = new Int32Array(nAgv);
+    const agvPts = new Int32Array(nVeh);
 
     for (let tr = 0; tr < nTrials; tr++) {
       nodeCounts.fill(0);
-      for (let a = 0; a < nAgv; a++) {
+      for (let a = 0; a < nVeh; a++) {
         const pt = aisleIndices[Math.floor(mcRng() * aisleIndices.length)];
         agvPts[a] = pt;
         nodeCounts[srvNode[pt]]++;
       }
-      for (let a = 0; a < nAgv; a++) {
+      for (let a = 0; a < nVeh; a++) {
         const pt = agvPts[a];
         const jSrv = srvNode[pt];
         const share = Math.max(1, nodeCounts[jSrv]);
@@ -773,13 +726,17 @@ function runSimulation(req: SimRequest): SimResult {
     : 0;
 
   const hasAB = activeAnts.some((a) => a.type === 'aislebeam');
+  const hasMacro = activeAnts.some((a) => a.type === 'macro');
   const hasSC = activeAnts.some((a) => a.type === 'ceiling');
+  const patTag = params.useCustomPattern && params.customPattern ? 'HFSS CSV' : params.taperMode === 'taperB' ? 'Taper B' : 'Đều v7';
   const modeLabel =
-    hasAB && hasSC
+    hasAB && (hasSC || hasMacro)
       ? `Hỗn hợp (${nNodes} nút)`
       : hasAB
-        ? `${nNodes} AisleBeam (${params.taperMode === 'taperB' ? 'Taper B' : 'Đều v7'})`
-        : `${nNodes} Cell trần`;
+        ? `${nNodes} AisleBeam (${patTag})`
+        : hasMacro
+          ? `${nNodes} Macro`
+          : `${nNodes} Cell trần`;
 
   return {
     nx,
@@ -805,6 +762,7 @@ function runSimulation(req: SimRequest): SimResult {
       agv30PctGe5Mbps,
       computeMs: Math.round(performance.now() - t0),
       modeLabel,
+      vehicleCount: nVeh,
     },
   };
 }
@@ -816,7 +774,7 @@ function runInspect(req: InspectRequest): PointInspectResult {
   const boxes = toAABBs(objects, params.rackPenetrationDb);
   const allPlanes = buildPlanes(boxes, warehouse.width, warehouse.depth, params.floorReflectionDb);
   const floorPlane = allPlanes[allPlanes.length - 1];
-  const rackPlanes = allPlanes.slice(0, allPlanes.length - 1);
+  const wallPlanes = allPlanes.slice(0, allPlanes.length - 1);
   const aislePairs = buildAislePairs(boxes);
 
   const noiseDbm = -174 + 10 * Math.log10(params.bandwidthMHz * 1e6) + params.noiseFigureDb;
@@ -828,14 +786,13 @@ function runInspect(req: InspectRequest): PointInspectResult {
   let totalOther = 0;
   const allRays: RayPath[] = [];
   const tmpPow = new Float64Array(8);
-
   const nodeBest: number[] = [];
 
   for (let j = 0; j < activeAnts.length; j++) {
     const ant = activeAnts[j];
-    const fr = ant.type === 'aislebeam' ? makeFrame(ant.azimuthDeg, ant.downtiltDeg) : null;
+    const fr = ant.type === 'aislebeam' || ant.type === 'macro' ? makeFrame(ant.azimuthDeg, ant.downtiltDeg) : null;
     const rays: RayPath[] = [];
-    computePointPowers(ant, fr, x, y, z, boxes, rackPlanes, floorPlane, aislePairs, params, tmpPow, rays);
+    computePointPowers(ant, fr, x, y, z, boxes, wallPlanes, floorPlane, aislePairs, params, tmpPow, rays);
 
     const nB = ant.type === 'aislebeam' ? 8 : 1;
     let maxP = 0;
@@ -857,11 +814,10 @@ function runInspect(req: InspectRequest): PointInspectResult {
   }
 
   for (const p of nodeBest) totalOther += p;
-  const I = Math.max(0, totalOther - bestS) * 0.35; // approx beam-averaged interference
+  const I = Math.max(0, totalOther - bestS) * 0.35;
   const rsrpDbm = 10 * Math.log10(Math.max(bestS, 1e-18));
   const sinrDb = 10 * Math.log10(Math.max(bestS, 1e-18) / (I + noiseMw));
   const tput = throughputMbps(sinrDb, params.bandwidthMHz);
-
   allRays.sort((a, b) => b.rxPowerDbm - a.rxPowerDbm);
 
   return {

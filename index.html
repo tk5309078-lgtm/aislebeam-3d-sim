@@ -3,77 +3,110 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AisleBeam5G · Studio Mô phỏng 3D (GĐ1)</title>
+  <title>AisleBeam5G · Studio Mô phỏng 3D (GĐ1 + GĐ2)</title>
 </head>
 <body>
   <div id="viewport"></div>
 
-  <!-- Top Ribbon Toolbar (Revit-lite + RF Controls) -->
+  <!-- Top Ribbon Toolbar -->
   <header class="topbar">
     <div class="brand-compact">
       <span class="badge-dot"></span>
       <div>
         <div class="brand-title">AisleBeam5G Studio</div>
-        <div class="brand-sub">GĐ1 · Kho 60×40×10 m · 3.8 GHz</div>
+        <div class="brand-sub" id="brandSub">Nhà kho 60×40×10 m · 3.8 GHz</div>
       </div>
     </div>
 
+    <!-- 3 mô hình mẫu -->
+    <div class="toolbar-group" id="scenarioSwitch">
+      <button data-scenario="warehouse" class="seg-btn active">Kho</button>
+      <button data-scenario="factory" class="seg-btn">Phân xưởng</button>
+      <button data-scenario="port" class="seg-btn">Cảng</button>
+    </div>
+
+    <!-- Chế độ anten -->
     <div class="toolbar-group" id="modeSwitch">
-      <button data-mode="aislebeam" class="seg-btn active">AisleBeam (3)</button>
-      <button data-mode="ceiling" class="seg-btn">Cell trần (3)</button>
+      <button data-mode="aislebeam" class="seg-btn active">AisleBeam</button>
+      <button data-mode="baseline" class="seg-btn" id="btnBaselineMode">Cell trần</button>
       <button data-mode="both" class="seg-btn">Cả hai</button>
     </div>
 
+    <!-- RF Run + Taper / HFSS -->
     <div class="toolbar-group">
-      <button id="btnRunSim" class="primary-btn" title="Chạy dò tia trên Web Worker">▶ Mô phỏng RF</button>
-      <select id="selTaper" class="mini-select" title="Trọng số mảng 2×8">
+      <button id="btnRunSim" class="primary-btn" title="Chạy dò tia trên Web Worker">▶ Mô phỏng</button>
+      <select id="selTaper" class="mini-select" title="Pattern mảng 2×8">
         <option value="taperB" selected>Taper B (−5.4 dB)</option>
         <option value="uniform">Đều v7 (−4.5 dB)</option>
+        <option value="hfss">CSV HFSS (chưa nạp)</option>
       </select>
+      <button class="tool-btn" id="btnLoadHfss" title="Nạp pattern CSV từ HFSS (θ/φ, gain dBi)">📡 HFSS</button>
+      <input type="file" id="fileHfssCsv" accept=".csv,.txt" hidden />
     </div>
 
+    <!-- Công cụ kiểu Revit -->
     <div class="toolbar-group">
-      <button class="tool-btn active" id="toolSelect" title="Chọn & kéo bằng Gizmo (M)">↖ Chọn/Kéo</button>
+      <button class="tool-btn active" id="toolSelect" title="Chọn & kéo bằng Gizmo (M · Ctrl+Click chọn nhiều)">↖ Chọn</button>
       <button class="tool-btn" id="toolInspect" title="Click sàn xem SINR & các tia phản xạ">◎ Đo tia</button>
-      <button class="tool-btn" id="btnAddRack" title="Thêm 1 dãy kệ mới">+ Kệ</button>
-      <button class="tool-btn" id="btnAddAB" title="Thêm 1 nút AisleBeam">+ AB</button>
-      <button class="tool-btn" id="btnAddSC" title="Thêm 1 Small cell trần">+ Cell</button>
-      <button class="tool-btn" id="btnRotate" title="Xoay 90° (R)">↻ Xoay</button>
-      <button class="tool-btn" id="btnDuplicate" title="Nhân bản (Ctrl+C/V)">❐ Copy</button>
-      <button class="tool-btn" id="btnArray" title="Nhân mảng đều theo X/Y">▦ Mảng</button>
-      <button class="tool-btn danger" id="btnDelete" title="Xoá đối tượng (Del)">✕ Xoá</button>
+      <button class="tool-btn" id="toolMeasure" title="Click 2 điểm để đo khoảng cách">📏 Đo m</button>
+      <select id="selAddObj" class="mini-select" title="Thư viện đối tượng">
+        <option value="">+ Thêm…</option>
+        <option value="rack">+ Dãy kệ</option>
+        <option value="machine">+ Máy CNC</option>
+        <option value="container">+ Container 40ft</option>
+        <option value="column">+ Cột thép</option>
+        <option value="wall">+ Tường bê tông</option>
+        <option value="aislebeam">+ Anten AisleBeam</option>
+        <option value="ceiling">+ Small Cell trần</option>
+      </select>
+      <button class="tool-btn" id="btnRotate" title="Xoay 90° (R)">↻</button>
+      <button class="tool-btn" id="btnDuplicate" title="Copy (Ctrl+C/V)">❐</button>
+      <button class="tool-btn" id="btnArray" title="Nhân mảng đều theo X/Y">▦</button>
+      <button class="tool-btn danger" id="btnDelete" title="Xoá (Del)">✕</button>
     </div>
 
     <div class="toolbar-group">
       <button class="tool-btn" id="btnUndo" title="Hoàn tác (Ctrl+Z)">↶</button>
       <button class="tool-btn" id="btnRedo" title="Làm lại (Ctrl+Y)">↷</button>
-      <label class="snap-chip"><input type="checkbox" id="chkSnap" checked /> Snap 0.5m</label>
+      <label class="snap-chip"><input type="checkbox" id="chkSnap" checked /> Snap</label>
     </div>
 
+    <!-- File & Export -->
     <div class="toolbar-group">
-      <button class="tool-btn" id="btnSaveJson" title="Lưu dự án .json">💾 JSON</button>
-      <button class="tool-btn" id="btnLoadJson" title="Mở dự án .json">📂 Mở</button>
+      <button class="tool-btn" id="btnSaveJson" title="Lưu dự án .json">💾</button>
+      <button class="tool-btn" id="btnLoadJson" title="Mở dự án .json">📂</button>
       <input type="file" id="fileLoadJson" accept=".json" hidden />
-      <button class="tool-btn" id="btnExportPng" title="Xuất ảnh màn hình 3D (PNG)">📷 PNG</button>
+      <button class="tool-btn" id="btnExportPng" title="Xuất ảnh PNG">📷</button>
+      <button class="tool-btn" id="btnExportCsv" title="Xuất CSV bản đồ nhiệt">📊 CSV</button>
     </div>
   </header>
 
-  <!-- Left Panel: Views + Property Inspector -->
+  <!-- Left Panel -->
   <aside class="side-panel left-panel">
     <section class="card">
-      <div class="card-title">Góc nhìn (Views)</div>
-      <div class="btn-grid-4">
+      <div class="card-title">Góc nhìn &amp; Mặt cắt (Views)</div>
+      <div class="btn-grid-3">
         <button class="view-btn active" data-cam="overview">3D</button>
         <button class="view-btn" data-cam="plan">Mặt bằng</button>
+        <button class="view-btn" data-cam="front">Đứng trước</button>
+        <button class="view-btn" data-cam="side">Đứng bên</button>
         <button class="view-btn" data-cam="wall">Tường AB</button>
         <button class="view-btn" data-cam="aisle">Dọc lối</button>
+      </div>
+      <div class="form-row" style="margin-top:7px">
+        <span>Cắt độ cao Z</span>
+        <input type="range" id="rngCutZ" min="1" max="35" step="0.5" value="35" />
+        <span id="lblCutZ" class="mono">Tắt</span>
       </div>
     </section>
 
     <section class="card">
-      <div class="card-title">Thuộc tính đối tượng</div>
+      <div class="card-title">
+        <span>Thuộc tính</span>
+        <span id="selCountBadge" class="mono muted">0 chọn</span>
+      </div>
       <div id="propContent" class="prop-content">
-        <p class="hint">Click vào kệ hoặc anten trên cảnh 3D để chỉnh toạ độ, kích thước, góc, vật liệu hoặc khoá beam.</p>
+        <p class="hint">Click kệ/máy/container hoặc anten để chỉnh thuộc tính. Giữ <b>Ctrl+Click</b> để chọn nhiều.</p>
       </div>
     </section>
 
@@ -82,9 +115,9 @@
       <div class="layer-grid">
         <label><input type="checkbox" id="chkHeatmap" checked /> Heatmap</label>
         <label><input type="checkbox" id="chkBeams" checked /> 8 Beam 3D</label>
-        <label><input type="checkbox" id="chkAgv" checked /> 30 AGV</label>
-        <label><input type="checkbox" id="chkBoresight" checked /> Tia 25°</label>
-        <label><input type="checkbox" id="chkWalls" checked /> Khung kho</label>
+        <label><input type="checkbox" id="chkAgv" checked /> Xe/AGV</label>
+        <label><input type="checkbox" id="chkBoresight" checked /> Tia trục</label>
+        <label><input type="checkbox" id="chkWalls" checked /> Khung</label>
         <label><input type="checkbox" id="chkCargo" checked /> Hàng kệ</label>
         <label><input type="checkbox" id="chkLabels" checked /> Nhãn</label>
       </div>
@@ -94,11 +127,16 @@
       <div class="card-title">Thông số kênh (ref/sim/ana.py)</div>
       <div class="form-row">
         <span>Xuyên kệ (dB)</span>
-        <input type="number" id="inpRackPen" value="12" min="4" max="30" step="1" />
+        <input type="number" id="inpRackPen" value="12" min="4" max="35" step="1" />
       </div>
       <div class="form-row">
-        <span>Phản xạ kệ / sàn</span>
-        <span class="mono">6 / 8 dB</span>
+        <span>Bước lưới (m)</span>
+        <select id="selGridStep" class="mini-select">
+          <option value="0.5" selected>0.5 m</option>
+          <option value="0.75">0.75 m</option>
+          <option value="1">1.0 m</option>
+          <option value="2">2.0 m</option>
+        </select>
       </div>
       <div class="form-row">
         <span>Tần số / BW / NF</span>
@@ -107,11 +145,11 @@
     </section>
   </aside>
 
-  <!-- Right Panel: HFSS Heatmap + KPI + 30 AGV Beam Steering -->
+  <!-- Right Panel -->
   <aside class="side-panel right-panel">
     <section class="card">
       <div class="card-title">
-        <span>Bản đồ nhiệt (z = 0.5 m)</span>
+        <span>Bản đồ nhiệt (HFSS)</span>
         <span id="simStatus" class="status-badge">Đang tính…</span>
       </div>
       <div class="form-row">
@@ -122,10 +160,11 @@
           <option value="throughput">Thông lượng (Mbps)</option>
           <option value="srv">Nút phục vụ</option>
           <option value="beam">Beam Butler (0–7)</option>
+          <option value="diff">Hiệu SINR (B − A)</option>
         </select>
       </div>
       <div class="colorbar-wrap">
-        <div class="colorbar"></div>
+        <div class="colorbar" id="colorbarEl"></div>
         <div class="colorbar-inputs">
           <input type="number" id="inpMinVal" value="-5" step="5" />
           <span id="lblUnit" class="mono">dB</span>
@@ -136,7 +175,7 @@
 
     <section class="card">
       <div class="card-title">
-        <span>Bảng KPI lối đi</span>
+        <span>Bảng KPI</span>
         <span id="kpiMode" class="mono muted">—</span>
       </div>
       <div class="kpi-grid">
@@ -153,17 +192,32 @@
           <span class="kpi-val" id="kpiSinrMed">—</span>
         </div>
         <div class="kpi-box">
-          <span class="kpi-label">Tput 5% (30 AGV)</span>
+          <span class="kpi-label" id="lblKpiVeh">Tput 5% (30 AGV)</span>
           <span class="kpi-val" id="kpiAgvTput">—</span>
         </div>
       </div>
-      <div class="kpi-foot" id="kpiFoot">Chuẩn v7: phủ 91% · SINR 5% 7.6 dB · ≥ 5 Mbps/AGV</div>
+      <div class="kpi-foot" id="kpiFoot">—</div>
+    </section>
+
+    <!-- So sánh A/B -->
+    <section class="card">
+      <div class="card-title">
+        <span>So sánh A / B &amp; Hiệu (B − A)</span>
+      </div>
+      <div class="ab-actions">
+        <button class="mini-btn" id="btnSaveA">Lưu A</button>
+        <button class="mini-btn" id="btnSaveB">Lưu B</button>
+        <button class="mini-btn" id="btnShowDiff">Bản đồ B−A</button>
+      </div>
+      <div id="abTable" class="ab-table">
+        <span class="hint">Chạy 1 phương án (VD Cell trần) → bấm <b>Lưu A</b>; đổi sang AisleBeam → bấm <b>Lưu B</b> để so sánh.</span>
+      </div>
     </section>
 
     <section class="card">
       <div class="card-title">
-        <span>30 AGV &amp; Beam Steering (Slot)</span>
-        <button id="btnAgvPlay" class="mini-btn">⏸ Tạm dừng</button>
+        <span id="lblVehTitle">30 AGV &amp; Beam Steering</span>
+        <button id="btnAgvPlay" class="mini-btn">⏸</button>
       </div>
       <div class="form-row">
         <span>Tốc độ</span>
@@ -179,13 +233,13 @@
     <section class="card">
       <div class="card-title">Kiểm tra điểm &amp; Tia (◎ Đo tia)</div>
       <div id="inspectBox" class="inspect-box">
-        Chọn <strong>◎ Đo tia</strong> rồi click lên sàn để xem RSRP, SINR, thông lượng và các tia phản xạ tới điểm đó.
+        Chọn <strong>◎ Đo tia</strong> (hoặc <b>Shift+Click</b>) trên sàn để xem RSRP, SINR và các tia phản xạ.
       </div>
     </section>
   </aside>
 
   <footer class="footer-bar">
-    <span>Phím tắt: <b>M</b> Kéo · <b>R</b> Xoay · <b>Del</b> Xoá · <b>Ctrl+Z/Y</b> Undo/Redo · <b>Shift+Click</b> Đo tia</span>
+    <span>Phím tắt: <b>M</b> Chọn/Kéo · <b>R</b> Xoay · <b>Del</b> Xoá · <b>Ctrl+Z/Y</b> Undo/Redo · <b>Ctrl+Click</b> Chọn nhiều · <b>Shift+Click</b> Đo tia</span>
     <span id="fpsCounter">-- FPS</span>
   </footer>
 

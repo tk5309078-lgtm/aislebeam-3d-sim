@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { physToThree, WAREHOUSE } from '../config';
+import { physToThree } from '../config';
 import { BUTLER_ANGLES_DEG, gainAisleBeam, makeFrame } from '../rf/pattern';
-import type { AntennaNode, TaperMode } from '../types';
+import type { AntennaNode, CustomHfssPattern, TaperMode } from '../types';
 
 export interface AntennaMeshHandle {
   nodeId: string;
@@ -10,7 +10,6 @@ export interface AntennaMeshHandle {
   boresightLine: THREE.Line | null;
 }
 
-/** Tạo sprite nhãn sắc nét */
 export function makeLabelSprite(
   text: string,
   {
@@ -89,24 +88,20 @@ function createArrayFaceTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/**
- * Tạo hình học búp sóng 3D thật theo pattern g_arr() (taper B / đều)
- * cho 1 trong 8 beam Butler, đặt ở gốc toạ độ anten (hệ Three.js).
- */
 function createBeamLobeGeometry(
   azDeg: number,
   tiltDeg: number,
   beamIdx: number,
   taperMode: TaperMode,
-  maxRadius = 15.0
+  maxRadius: number,
+  customPattern: CustomHfssPattern | null
 ): THREE.BufferGeometry {
   const fr = makeFrame(azDeg, tiltDeg);
-  const nAz = 34;
-  const nEl = 20;
+  const nAz = 30;
+  const nEl = 18;
   const positions: number[] = [];
   const indices: number[] = [];
 
-  // Quét góc cục bộ quanh búp chính để giữ mesh gọn và sắc nét
   const beamDeg = BUTLER_ANGLES_DEG[beamIdx] ?? 0;
   const azMin = Math.max(-86, beamDeg - 38);
   const azMax = Math.min(86, beamDeg + 38);
@@ -129,16 +124,13 @@ function createBeamLobeGeometry(
       const yl = cosTh * Math.sin(ph);
       const zl = sinTh;
 
-      // Chuyển hướng cục bộ -> hướng vật lý
       const dx = xl * fr.n.x + yl * fr.h.x + zl * fr.v.x;
       const dy = xl * fr.n.y + yl * fr.h.y + zl * fr.v.y;
       const dz = xl * fr.n.z + yl * fr.h.z + zl * fr.v.z;
 
-      const gDb = gainAisleBeam(dx, dy, dz, fr, beamIdx, taperMode);
+      const gDb = gainAisleBeam(dx, dy, dz, fr, beamIdx, taperMode, customPattern);
       const norm = Math.max(0, (gDb - minGainDb) / (maxGainDb - minGainDb));
       const r = Math.pow(norm, 1.35) * maxRadius;
-
-      // Chuyển vector vật lý (dx, dy, dz) -> Three.js (dx, dz, dy)
       positions.push(dx * r, dz * r, dy * r);
     }
   }
@@ -174,6 +166,9 @@ export class AntennaVisualManager {
   private showBoresight = true;
   private showLabels = true;
   private taperMode: TaperMode = 'taperB';
+  private outdoor = false;
+  private roofHeight = 10;
+  private customPattern: CustomHfssPattern | null = null;
 
   constructor(scene: THREE.Scene) {
     this.root.name = 'AntennasRoot';
@@ -185,19 +180,21 @@ export class AntennaVisualManager {
     showBoresight?: boolean;
     showLabels?: boolean;
     taperMode?: TaperMode;
+    outdoor?: boolean;
+    roofHeight?: number;
+    customPattern?: CustomHfssPattern | null;
   }): void {
     if (opts.showBeams !== undefined) this.showBeams = opts.showBeams;
     if (opts.showBoresight !== undefined) this.showBoresight = opts.showBoresight;
     if (opts.showLabels !== undefined) this.showLabels = opts.showLabels;
     if (opts.taperMode !== undefined) this.taperMode = opts.taperMode;
+    if (opts.outdoor !== undefined) this.outdoor = opts.outdoor;
+    if (opts.roofHeight !== undefined) this.roofHeight = opts.roofHeight;
+    if (opts.customPattern !== undefined) this.customPattern = opts.customPattern;
   }
 
-  public rebuild(antennas: AntennaNode[], selectedId: string | null): void {
-    // Dọn cũ
-    while (this.root.children.length) {
-      const ch = this.root.children[0];
-      this.root.remove(ch);
-    }
+  public rebuild(antennas: AntennaNode[], selectedIds: Set<string>): void {
+    while (this.root.children.length) this.root.remove(this.root.children[0]);
     this.handles.clear();
 
     const bodyMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.7 });
@@ -210,6 +207,7 @@ export class AntennaVisualManager {
     });
     const bracketMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.5, metalness: 0.75 });
     const domeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3, metalness: 0.15 });
+    const scaleFactor = this.outdoor ? 2.6 : 1.0;
 
     for (const ant of antennas) {
       if (!ant.enabled) continue;
@@ -222,40 +220,40 @@ export class AntennaVisualManager {
 
       const beamMeshes: THREE.Mesh[] = [];
       let boresightLine: THREE.Line | null = null;
-      const isSelected = ant.id === selectedId;
+      const isSelected = selectedIds.has(ant.id);
 
       if (ant.type === 'aislebeam') {
-        // Thân mảng anten 2×8 xoay theo azimuth & downtilt
         const panelHolder = new THREE.Group();
-        // Azimuth 90° -> hướng +Y_phys (+Z_three). Trong Three.js xoay quanh Y:
-        // angleY = (90 - azDeg) in radians
         panelHolder.rotation.y = THREE.MathUtils.degToRad(90 - ant.azimuthDeg);
 
         const panel = new THREE.Mesh(
-          new THREE.BoxGeometry(1.55, 0.52, 0.22),
+          new THREE.BoxGeometry(1.55 * scaleFactor, 0.52 * scaleFactor, 0.22 * scaleFactor),
           [bodyMat, bodyMat, bodyMat, bodyMat, faceMat, bodyMat]
         );
         panel.rotation.x = THREE.MathUtils.degToRad(ant.downtiltDeg);
         panel.userData = { entityType: 'antenna', entityId: ant.id };
         panelHolder.add(panel);
 
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.35), bracketMat);
-        arm.position.set(0, 0, -0.18);
-        panelHolder.add(arm);
-
         if (isSelected) {
           const selBox = new THREE.LineSegments(
-            new THREE.EdgesGeometry(new THREE.BoxGeometry(1.85, 0.8, 0.55)),
+            new THREE.EdgesGeometry(new THREE.BoxGeometry(1.9 * scaleFactor, 0.85 * scaleFactor, 0.55 * scaleFactor)),
             new THREE.LineBasicMaterial({ color: 0xfacc15 })
           );
           panelHolder.add(selBox);
         }
         g.add(panelHolder);
 
-        // 8 búp sóng 3D Butler
         if (this.showBeams) {
+          const maxR = this.outdoor ? 55 : 14.5;
           for (let b = 0; b < 8; b++) {
-            const geo = createBeamLobeGeometry(ant.azimuthDeg, ant.downtiltDeg, b, this.taperMode, 14.5);
+            const geo = createBeamLobeGeometry(
+              ant.azimuthDeg,
+              ant.downtiltDeg,
+              b,
+              this.taperMode,
+              maxR,
+              this.customPattern
+            );
             const isManualActive = ant.activeBeam === b;
             const mat = new THREE.MeshBasicMaterial({
               color: isManualActive ? 0xfacc15 : BEAM_COLORS[b],
@@ -271,16 +269,15 @@ export class AntennaVisualManager {
           }
         }
 
-        // Tia trục chính boresight
         if (this.showBoresight) {
           const fr = makeFrame(ant.azimuthDeg, ant.downtiltDeg);
-          const len = ant.downtiltDeg > 2 ? (ant.z - 0.5) / Math.max(0.05, -fr.n.z) : 22;
+          const len = ant.downtiltDeg > 2 ? (ant.z - 0.5) / Math.max(0.05, -fr.n.z) : 30;
           const endThree = new THREE.Vector3(fr.n.x * len, fr.n.z * len, fr.n.y * len);
           const lGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), endThree]);
           const lMat = new THREE.LineDashedMaterial({
             color: 0x22d3ee,
-            dashSize: 0.85,
-            gapSize: 0.45,
+            dashSize: this.outdoor ? 2.5 : 0.85,
+            gapSize: this.outdoor ? 1.5 : 0.45,
             transparent: true,
             opacity: 0.7,
           });
@@ -290,18 +287,41 @@ export class AntennaVisualManager {
         }
 
         if (this.showLabels) {
-          const lbl = makeLabelSprite(`${ant.id}`, {
+          const lbl = makeLabelSprite(ant.id, {
             bg: 'rgba(8, 51, 68, 0.9)',
             border: isSelected ? '#facc15' : '#22d3ee',
             color: '#cffafe',
-            scale: 2.0,
+            scale: this.outdoor ? 5.0 : 2.0,
           });
-          lbl.position.set(0, 1.05, 0);
+          lbl.position.set(0, 1.1 * scaleFactor, 0);
+          g.add(lbl);
+        }
+      } else if (ant.type === 'macro') {
+        // Trạm Macro 30 m cho Cảng
+        const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.75, ant.z, 10), bracketMat);
+        tower.position.y = -ant.z / 2;
+        g.add(tower);
+
+        const head = new THREE.Mesh(
+          new THREE.BoxGeometry(2.6, 3.8, 0.9),
+          new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.4, metalness: 0.4 })
+        );
+        head.userData = { entityType: 'antenna', entityId: ant.id };
+        g.add(head);
+
+        if (this.showLabels) {
+          const lbl = makeLabelSprite(`${ant.id} (Macro)`, {
+            bg: 'rgba(67, 20, 7, 0.92)',
+            border: isSelected ? '#facc15' : '#f97316',
+            color: '#ffedd5',
+            scale: 5.5,
+          });
+          lbl.position.set(0, 4.2, 0);
           g.add(lbl);
         }
       } else {
-        // Small cell gắn trần
-        const rodLen = Math.max(0.2, WAREHOUSE.height - ant.z);
+        // Small cell trần
+        const rodLen = Math.max(0.2, this.roofHeight - ant.z);
         const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, rodLen, 10), bracketMat);
         rod.position.set(0, rodLen / 2, 0);
         g.add(rod);
@@ -319,7 +339,6 @@ export class AntennaVisualManager {
         g.add(ring);
 
         if (this.showBeams) {
-          // Nón phủ omni tượng trưng cho small cell trần
           const cone = new THREE.Mesh(
             new THREE.ConeGeometry(8.5, ant.z - 0.5, 28, 1, true),
             new THREE.MeshBasicMaterial({
@@ -352,7 +371,6 @@ export class AntennaVisualManager {
     }
   }
 
-  /** Bật sáng beam đang được lập lịch cho từng nút AisleBeam (dùng cho AGV slot steering) */
   public highlightActiveBeam(nodeId: string, activeBeamIdx: number): void {
     const h = this.handles.get(nodeId);
     if (!h || h.beamMeshes.length !== 8) return;
@@ -360,7 +378,7 @@ export class AntennaVisualManager {
       const mat = h.beamMeshes[b].material as THREE.MeshBasicMaterial;
       if (b === activeBeamIdx) {
         mat.color.setHex(0xfacc15);
-        mat.opacity = 0.32;
+        mat.opacity = 0.34;
       } else {
         mat.color.setHex(BEAM_COLORS[b]);
         mat.opacity = 0.035;

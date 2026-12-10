@@ -1,26 +1,24 @@
-# AisleBeam5G · Studio Mô phỏng 3D (GĐ1 · T-015)
+# AisleBeam5G · Studio Mô phỏng 3D (GĐ1 + GĐ2 · T-015 & T-016)
 
-Phần mềm web 3D kiểu Revit thu gọn kết hợp bộ tính trường RF kiểu HFSS (TypeScript + Three.js + Vite + Web Worker), bám sát thông số kênh và anten bản **v7 + Taper B** của nhóm AisleBeam5G (REV WIC 2026).
+Phần mềm web 3D kiểu Revit thu gọn kết hợp bộ tính trường RF kiểu HFSS (**TypeScript + Three.js + Vite + Web Worker**), phục vụ thuyết minh, video vòng 1 và demo bán kết nhóm AisleBeam5G (REV WIC 2026).
 
 🌐 **Web live:** https://tk5309078-lgtm.github.io/aislebeam-3d-sim/
 
-## Tính năng Giai đoạn 1 (đã hoàn thành)
-- **Nền tảng:** TypeScript + Three.js (Vite), toàn bộ tính toán dò tia chạy trong **Web Worker** (~0.3–1.2 s cho lưới 0.5 m, giữ giao diện 60+ FPS).
-- **Mô hình Nhà kho 60 × 40 × 10 m:** 12 dãy kệ `1.2 × 28 × 8 m` (`x0 = 4, 8.5, …, 53.5 m`, `y = 5–33 m`), 11 lối đi rộng `3.3 m`, sàn/tường bê tông.
-- **Công cụ kiểu Revit:** Chọn/kéo bằng Gizmo (`M`), xoay 90° (`R`), thêm kệ/anten, copy (`Ctrl+C/V`), xoá (`Del`), **nhân mảng đều** theo `dX/dY`, snap lưới `0.5 m`, Undo/Redo (`Ctrl+Z/Y`, 60 bước), 4 góc nhìn (3D, Mặt bằng, Tường AB, Dọc lối), bảng thuộc tính chỉnh kích thước/toạ độ/vật liệu/suy hao xuyên & phản xạ.
-- **Hệ thống anten & Beam 3D:** 3 nút **AisleBeam 2×8** (`x = 11.35 / 29.35 / 47.35 m`, cao `9.5 m`, chúc `25°`, 8 beam Butler `±7.6° / ±23.2° / ±41.1° / ±67.1°`, hỗ trợ **Taper B −5.4 dB** và **Đều v7 −4.5 dB**) + 3 **Small cell trần** (`g_ceil`) để chuyển đổi so sánh.
-- **Bộ tính RF & Bản đồ nhiệt HFSS:** Tia trực tiếp + phản xạ sàn (8 dB) + phản xạ kệ bậc 1–2 trong lối đi (6 dB) + suy hao xuyên kệ (12 dB, chỉnh được 4–30 dB). Bản đồ nhiệt RSRP / SINR / Throughput / Nút / Beam tại `z = 0.5 m` (lưới `0.5 m`), thang màu chỉnh được min/max, công cụ **◎ Đo tia** (`Shift+Click`) vẽ các tia tới điểm click.
-- **30 AGV & Beam Steering theo slot (NCR Rel-18):** 30 AGV chạy dọc lối đi `~2 m/s`, mỗi slot mỗi nút bật beam SSB mạnh nhất cho AGV đang phục vụ, có chế độ chạy chậm (`0.1×–2.5×`) & tạm dừng.
-- **Lưu/mở `.json` & Xuất ảnh PNG.**
+## 1. Ba mô hình mẫu (chuyển nhanh trên thanh công cụ)
+| Mô hình | Kích thước | Nội dung | Anten mặc định & Đối chứng | Lưới · Tốc độ |
+| :--- | :---: | :--- | :--- | :---: |
+| **Nhà kho** | `60 × 40 × 10 m` | 12 dãy kệ (`1.2×28×8 m`), 11 lối đi `3.3 m`, 30 AGV | 3 AisleBeam tường đầu dãy kệ (chúc 25°) vs 3 Cell trần | `0.5 m` (~0.3–0.9 s) |
+| **Phân xưởng** | `96 × 48 × 12 m` | 2 nhịp thép `24 m`, cột `0.4 m` bước `6 m`, 4 dây chuyền (CNC, robot hàn, băng tải), 2 cầu trục `9 m`, 6 kệ vật tư, 20 AMR | 4 AisleBeam gắn cột giữa (`7.5 m` < cầu trục) vs 4 Cell trần | `0.75 m` (~0.6 s) |
+| **Cảng hàng hoá** | `300 × 200 m` (ngoài trời) | 6 block container `120×16 m` (4–5 tầng, chắn ≥ 35 dB), lối xe `25 m`, 6 cột đèn `30 m`, 2 cẩu RTG `25 m`, 20 xe đầu kéo (`UE 1.8 m`) | 4 AisleBeam cột đèn `30 m` chiếu dọc 4 lối xe vs 1 Trạm Macro `30 m` | `2.0 m` (~1.0 s) |
 
-## Kiểm chứng khớp bản Python v7 (`ref/sim/sim7.py`, `sim6.py`)
-| Phương án | Phủ SINR > 10 dB | SINR 5% xấu nhất | Tput 5% (30 AGV) |
-| :--- | :---: | :---: | :---: |
-| **3 AisleBeam (App 3D – Đều v7)** | **90.8%** *(Python: 91%)* | **7.2 dB** *(Python: 7.6 dB)* | **11.9 Mbps** *(Python: 11.8 Mbps)* |
-| **3 AisleBeam (App 3D – Taper B)** | **90.8%** | **7.2 dB** | **11.9 Mbps** |
-| **3 Cell trần (App 3D)** | **85.4%** *(Python: 85%)* | **0.2 dB** *(Python: 0.2 dB)* | **4.2 Mbps** *(Python: 4.2 Mbps)* |
+## 2. Công cụ kiểu Revit & Mô phỏng RF kiểu HFSS
+- **Góc nhìn & Mặt cắt:** `3D`, `Mặt bằng`, `Mặt đứng trước`, `Mặt đứng bên`, `Tường AB`, `Dọc lối` + thanh trượt **Cắt độ cao Z**.
+- **Dựng hình & Chỉnh sửa:** Thư viện đối tượng (kệ, máy CNC, container 40ft, cột thép, tường, AisleBeam, cell trần), Gizmo kéo (`M`), xoay 90° (`R`), copy (`Ctrl+C/V`), **nhân mảng đều** (`dX/dY`), xoá (`Del`), **chọn nhiều** (`Ctrl+Click`), snap `0.5 m`, Undo/Redo 60 bước (`Ctrl+Z/Y`), **đo khoảng cách** (`📏 Đo m`).
+- **Bộ tính RF (Web Worker):** Đúng thông số `ref/sim/ana.py` & `rt.py` (`3.8 GHz`, `100 MHz`, `NF 9 dB`, Butler 8 beam `±7.6/±23.2/±41.1/±67.1°`, hỗ trợ **Taper B −5.4 dB**, **Đều v7 −4.5 dB**, và **nạp file CSV HFSS**).
+- **Bản đồ nhiệt & So sánh A/B:** RSRP / SINR / Throughput / Nút / Beam, công cụ **◎ Đo tia** (`Shift+Click`), **Lưu A / Lưu B** kèm bảng chênh lệch KPI và **Bản đồ hiệu (B − A)** phân kỳ.
+- **Xuất / Lưu:** Lưu & mở dự án `.json`, xuất ảnh **PNG**, xuất **CSV bản đồ nhiệt**.
 
-## Chạy cục bộ
+## 3. Chạy cục bộ
 ```bash
 npm install
 npm run dev      # phát triển
