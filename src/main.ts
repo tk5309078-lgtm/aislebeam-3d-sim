@@ -1,0 +1,898 @@
+import './style.css';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import {
+  ARRAY_SPEC,
+  createDefaultProject,
+  MATERIALS,
+  physToThree,
+  threeToPhys,
+  WAREHOUSE,
+} from './config';
+import { downloadProjectJson, UndoHistory } from './editor/history';
+import { BUTLER_ANGLES_DEG } from './rf/pattern';
+import { AgvSystem } from './scene/agvSystem';
+import { AntennaVisualManager } from './scene/antennaVisuals';
+import { HeatmapLayer, METRIC_DEFAULTS } from './scene/heatmapLayer';
+import { WarehouseSceneManager } from './scene/warehouseScene';
+import type {
+  AntennaNode,
+  HeatmapMetric,
+  MaterialId,
+  PointInspectResult,
+  ProjectState,
+  SceneBoxObject,
+  SimResult,
+  TaperMode,
+} from './types';
+
+// 1. Khởi tạo Project State & Undo History
+let project: ProjectState = createDefaultProject();
+const history = new UndoHistory(project);
+
+let selectedEntity: { type: 'object' | 'antenna'; id: string } | null = null;
+let clipboardEntity: { type: 'object' | 'antenna'; data: SceneBoxObject | AntennaNode } | null = null;
+let activeTool: 'select' | 'inspect' = 'select';
+let snapEnabled = true;
+
+let currentSim: SimResult | null = null;
+let currentMetric: HeatmapMetric = 'sinr';
+let minColorVal = METRIC_DEFAULTS.sinr.min;
+let maxColorVal = METRIC_DEFAULTS.sinr.max;
+let agvPaused = false;
+let agvSpeedScale = 1.0;
+
+const layers = {
+  heatmap: true,
+  beams: true,
+  agv: true,
+  boresight: true,
+  walls: true,
+  cargo: true,
+  labels: true,
+};
+
+// 2. Three.js Renderer, Scene, Camera, Controls
+const container = document.getElementById('viewport')!;
+const renderer = new THREE.WebGLRenderer({
+  antialias: true,
+  preserveDrawingBuffer: true, // để xuất PNG sạch
+  powerPreference: 'high-performance',
+});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b1120);
+scene.fog = new THREE.FogExp2(0x0b1120, 0.0038);
+
+const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.2, 320);
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.enableDamping = true;
+orbit.dampingFactor = 0.06;
+orbit.maxPolarAngle = Math.PI / 2 - 0.02;
+orbit.minDistance = 4;
+orbit.maxDistance = 140;
+
+const transform = new TransformControls(camera, renderer.domElement);
+transform.setMode('translate');
+transform.setTranslationSnap(0.5);
+scene.add(transform.getHelper());
+
+transform.addEventListener('dragging-changed', (ev) => {
+  orbit.enabled = !ev.value;
+  if (!ev.value && selectedEntity) {
+    syncFromGizmo();
+    commitState(true);
+  }
+});
+
+// Ánh sáng
+scene.add(new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.92));
+const dirLight = new THREE.DirectionalLight(0xffffff, 1.3);
+dirLight.position.set(18, 42, -14);
+dirLight.castShadow = true;
+dirLight.shadow.mapSize.set(2048, 2048);
+dirLight.shadow.camera.left = -45;
+dirLight.shadow.camera.right = 45;
+dirLight.shadow.camera.top = 45;
+dirLight.shadow.camera.bottom = -45;
+scene.add(dirLight);
+const fillLight = new THREE.DirectionalLight(0x38bdf8, 0.4);
+fillLight.position.set(60, 18, 45);
+scene.add(fillLight);
+
+// 3. Các lớp cảnh 3D
+const warehouseMgr = new WarehouseSceneManager(scene);
+const antennaMgr = new AntennaVisualManager(scene);
+const heatmapMgr = new HeatmapLayer(scene);
+const agvMgr = new AgvSystem(scene, 30);
+
+// 4. Web Worker tính toán RF
+const simWorker = new Worker(new URL('./rf/simWorker.ts', import.meta.url), { type: 'module' });
+let simRunning = false;
+let simQueued = false;
+
+const simStatusEl = document.getElementById('simStatus')!;
+
+function requestSimulation(): void {
+  if (simRunning) {
+    simQueued = true;
+    return;
+  }
+  simRunning = true;
+  simQueued = false;
+  simStatusEl.textContent = 'Đang tính…';
+  simWorker.postMessage({
+    type: 'simulate',
+    warehouse: project.warehouse,
+    objects: project.objects,
+    antennas: project.antennas,
+    params: project.simParams,
+  });
+}
+
+simWorker.onmessage = (ev: MessageEvent) => {
+  const msg = ev.data;
+  if (msg.type === 'simulate_done') {
+    simRunning = false;
+    currentSim = msg.result as SimResult;
+    simStatusEl.textContent = `${currentSim.kpi.computeMs} ms`;
+    heatmapMgr.render(
+      currentSim,
+      currentMetric,
+      minColorVal,
+      maxColorVal,
+      project.simParams.ueHeightM,
+      layers.heatmap
+    );
+    updateKpiUI(currentSim);
+    if (simQueued) requestSimulation();
+  } else if (msg.type === 'inspect_done') {
+    const info = msg.result as PointInspectResult;
+    heatmapMgr.showInspectRays(info);
+    updateInspectUI(info);
+  }
+};
+
+// 5. Camera Presets
+const CAMERA_PRESETS: Record<string, { pos: THREE.Vector3; target: THREE.Vector3 }> = {
+  overview: {
+    pos: new THREE.Vector3(-12, 26, -14),
+    target: new THREE.Vector3(WAREHOUSE.width / 2, 3.5, WAREHOUSE.depth / 2),
+  },
+  plan: {
+    pos: new THREE.Vector3(WAREHOUSE.width / 2, 70, WAREHOUSE.depth / 2 + 0.05),
+    target: new THREE.Vector3(WAREHOUSE.width / 2, 0, WAREHOUSE.depth / 2),
+  },
+  wall: {
+    pos: new THREE.Vector3(30, 11.5, 16.2),
+    target: new THREE.Vector3(30, 7.8, 0.3),
+  },
+  aisle: {
+    pos: new THREE.Vector3(29.35, 3.2, 38.5),
+    target: new THREE.Vector3(29.35, 5.5, 0.3),
+  },
+};
+
+let camAnim: {
+  startPos: THREE.Vector3;
+  endPos: THREE.Vector3;
+  startTarget: THREE.Vector3;
+  endTarget: THREE.Vector3;
+  t: number;
+} | null = null;
+
+function setCameraPreset(name: string, instant = false): void {
+  const p = CAMERA_PRESETS[name];
+  if (!p) return;
+  if (instant) {
+    camera.position.copy(p.pos);
+    orbit.target.copy(p.target);
+    orbit.update();
+    camAnim = null;
+  } else {
+    camAnim = {
+      startPos: camera.position.clone(),
+      endPos: p.pos.clone(),
+      startTarget: orbit.target.clone(),
+      endTarget: p.target.clone(),
+      t: 0,
+    };
+  }
+}
+
+setCameraPreset('overview', true);
+
+// 6. Đồng bộ Scene + Gizmo + UI
+function snapVal(v: number): number {
+  return snapEnabled ? Math.round(v * 2) / 2 : Number(v.toFixed(2));
+}
+
+function attachGizmo(): void {
+  transform.detach();
+  if (!selectedEntity || activeTool !== 'select') return;
+  if (selectedEntity.type === 'object') {
+    const h = warehouseMgr.objectHandles.get(selectedEntity.id);
+    if (h) transform.attach(h);
+  } else {
+    const h = antennaMgr.handles.get(selectedEntity.id);
+    if (h) transform.attach(h.group);
+  }
+}
+
+function syncFromGizmo(): void {
+  if (!selectedEntity) return;
+  if (selectedEntity.type === 'object') {
+    const obj = project.objects.find((o) => o.id === selectedEntity!.id);
+    const h = warehouseMgr.objectHandles.get(selectedEntity.id);
+    if (obj && h) {
+      const [px, py, pz] = threeToPhys(h.position.x, h.position.y, h.position.z);
+      obj.x = snapVal(Math.max(0.5, Math.min(project.warehouse.width - 0.5, px)));
+      obj.y = snapVal(Math.max(0.5, Math.min(project.warehouse.depth - 0.5, py)));
+      obj.z = Math.max(0, snapVal(pz - obj.height / 2));
+    }
+  } else {
+    const ant = project.antennas.find((a) => a.id === selectedEntity!.id);
+    const h = antennaMgr.handles.get(selectedEntity.id);
+    if (ant && h) {
+      const [px, py, pz] = threeToPhys(h.group.position.x, h.group.position.y, h.group.position.z);
+      ant.x = snapVal(Math.max(0.2, Math.min(project.warehouse.width - 0.2, px)));
+      ant.y = snapVal(Math.max(0.2, Math.min(project.warehouse.depth - 0.2, py)));
+      ant.z = snapVal(Math.max(1.0, Math.min(project.warehouse.height, pz)));
+    }
+  }
+}
+
+function rebuildScene(runSim = false): void {
+  warehouseMgr.setShowCargo(layers.cargo);
+  warehouseMgr.wallsGroup.visible = layers.walls;
+  warehouseMgr.labelsGroup.visible = layers.labels;
+  warehouseMgr.rebuildObjects(
+    project.objects,
+    selectedEntity?.type === 'object' ? selectedEntity.id : null
+  );
+
+  antennaMgr.setOptions({
+    showBeams: layers.beams,
+    showBoresight: layers.boresight,
+    showLabels: layers.labels,
+    taperMode: project.simParams.taperMode,
+  });
+  antennaMgr.rebuild(
+    project.antennas,
+    selectedEntity?.type === 'antenna' ? selectedEntity.id : null
+  );
+
+  agvMgr.setVisible(layers.agv);
+  heatmapMgr.setVisible(layers.heatmap);
+  attachGizmo();
+  renderPropertyInspector();
+
+  if (runSim) requestSimulation();
+}
+
+function commitState(runSim = true): void {
+  history.push(project);
+  rebuildScene(runSim);
+}
+
+// 7. Raycasting (chọn đối tượng hoặc đo điểm/tia trên sàn)
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+let downPos = { x: 0, y: 0 };
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  downPos = { x: e.clientX, y: e.clientY };
+});
+
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 5) return; // drag camera
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+
+  // Chế độ Đo tia (hoặc giữ Shift+Click)
+  if (activeTool === 'inspect' || e.shiftKey) {
+    const hits = raycaster.intersectObject(warehouseMgr.floorMesh);
+    if (hits.length > 0) {
+      const p3 = hits[0].point;
+      const [px, py] = threeToPhys(p3.x, p3.y, p3.z);
+      simWorker.postMessage({
+        type: 'inspect',
+        x: px,
+        y: py,
+        warehouse: project.warehouse,
+        objects: project.objects,
+        antennas: project.antennas,
+        params: project.simParams,
+      });
+    }
+    return;
+  }
+
+  // Chế độ Chọn đối tượng / Anten
+  const pickTargets: THREE.Object3D[] = [antennaMgr.root, warehouseMgr.objectsGroup];
+  const hits = raycaster.intersectObjects(pickTargets, true);
+  let found: { type: 'object' | 'antenna'; id: string } | null = null;
+  for (const h of hits) {
+    let cur: THREE.Object3D | null = h.object;
+    while (cur) {
+      if (cur.userData?.entityType && cur.userData?.entityId) {
+        found = { type: cur.userData.entityType, id: cur.userData.entityId };
+        break;
+      }
+      cur = cur.parent;
+    }
+    if (found) break;
+  }
+  selectedEntity = found;
+  rebuildScene(false);
+});
+
+// 8. UI: Bảng thuộc tính (Property Inspector)
+const propEl = document.getElementById('propContent')!;
+
+function renderPropertyInspector(): void {
+  if (!selectedEntity) {
+    propEl.innerHTML =
+      '<p class="hint">Click vào kệ hoặc anten trên cảnh 3D để chỉnh toạ độ, kích thước, góc, vật liệu hoặc khoá beam.</p>';
+    return;
+  }
+
+  if (selectedEntity.type === 'object') {
+    const obj = project.objects.find((o) => o.id === selectedEntity!.id);
+    if (!obj) return;
+    const matOptions = Object.values(MATERIALS)
+      .map((m) => `<option value="${m.id}" ${m.id === obj.material ? 'selected' : ''}>${m.name}</option>`)
+      .join('');
+
+    propEl.innerHTML = `
+      <div class="prop-grid">
+        <div class="prop-field full"><label>Tên</label><input id="pName" value="${obj.name}" /></div>
+        <div class="prop-field"><label>X (m)</label><input id="pX" type="number" step="0.5" value="${obj.x}" /></div>
+        <div class="prop-field"><label>Y (m)</label><input id="pY" type="number" step="0.5" value="${obj.y}" /></div>
+        <div class="prop-field"><label>Rộng X (m)</label><input id="pW" type="number" step="0.2" value="${obj.width}" /></div>
+        <div class="prop-field"><label>Dài Y (m)</label><input id="pD" type="number" step="0.5" value="${obj.depth}" /></div>
+        <div class="prop-field"><label>Cao Z (m)</label><input id="pH" type="number" step="0.5" value="${obj.height}" /></div>
+        <div class="prop-field"><label>Xoay (°)</label><input id="pRot" type="number" step="15" value="${obj.rotZDeg}" /></div>
+        <div class="prop-field full"><label>Vật liệu</label><select id="pMat">${matOptions}</select></div>
+        <div class="prop-field"><label>Xuyên (dB)</label><input id="pPen" type="number" step="1" value="${obj.penetrationDb}" /></div>
+        <div class="prop-field"><label>Phản xạ (dB)</label><input id="pRef" type="number" step="1" value="${obj.reflectionDb}" /></div>
+      </div>
+    `;
+
+    const bind = (id: string, fn: (val: string) => void) => {
+      document.getElementById(id)?.addEventListener('change', (e) => {
+        fn((e.target as HTMLInputElement | HTMLSelectElement).value);
+        commitState(true);
+      });
+    };
+    bind('pName', (v) => (obj.name = v));
+    bind('pX', (v) => (obj.x = Number(v)));
+    bind('pY', (v) => (obj.y = Number(v)));
+    bind('pW', (v) => (obj.width = Math.max(0.2, Number(v))));
+    bind('pD', (v) => (obj.depth = Math.max(0.2, Number(v))));
+    bind('pH', (v) => (obj.height = Math.max(0.5, Number(v))));
+    bind('pRot', (v) => (obj.rotZDeg = Number(v)));
+    bind('pMat', (v) => {
+      const m = MATERIALS[v as MaterialId];
+      if (m) {
+        obj.material = m.id;
+        obj.penetrationDb = m.penetrationDb;
+        obj.reflectionDb = m.reflectionDb;
+      }
+    });
+    bind('pPen', (v) => (obj.penetrationDb = Number(v)));
+    bind('pRef', (v) => (obj.reflectionDb = Number(v)));
+  } else {
+    const ant = project.antennas.find((a) => a.id === selectedEntity!.id);
+    if (!ant) return;
+    const beamOpts =
+      ant.type === 'aislebeam'
+        ? `<option value="-1" ${ant.activeBeam === -1 ? 'selected' : ''}>Tự động theo slot AGV</option>` +
+          BUTLER_ANGLES_DEG.map(
+            (deg, i) =>
+              `<option value="${i}" ${ant.activeBeam === i ? 'selected' : ''}>Beam ${i + 1} (${deg > 0 ? '+' : ''}${deg.toFixed(1)}°)</option>`
+          ).join('')
+        : '<option value="0">Omni trần (g_ceil)</option>';
+
+    propEl.innerHTML = `
+      <div class="prop-grid">
+        <div class="prop-field full"><label>Anten (${ant.type === 'aislebeam' ? 'AisleBeam 2×8' : 'Small Cell trần'})</label><input id="aName" value="${ant.name}" /></div>
+        <div class="prop-field"><label>X (m)</label><input id="aX" type="number" step="0.5" value="${ant.x}" /></div>
+        <div class="prop-field"><label>Y (m)</label><input id="aY" type="number" step="0.5" value="${ant.y}" /></div>
+        <div class="prop-field"><label>Cao Z (m)</label><input id="aZ" type="number" step="0.5" value="${ant.z}" /></div>
+        <div class="prop-field"><label>P_T (dBm)</label><input id="aPt" type="number" step="1" value="${ant.txPowerDbm}" /></div>
+        <div class="prop-field"><label>Azimuth (°)</label><input id="aAz" type="number" step="5" value="${ant.azimuthDeg}" /></div>
+        <div class="prop-field"><label>Downtilt (°)</label><input id="aTilt" type="number" step="1" value="${ant.downtiltDeg}" /></div>
+        <div class="prop-field full"><label>Beam đang bật</label><select id="aBeam">${beamOpts}</select></div>
+      </div>
+    `;
+
+    const bind = (id: string, fn: (val: string) => void, resim = true) => {
+      document.getElementById(id)?.addEventListener('change', (e) => {
+        fn((e.target as HTMLInputElement | HTMLSelectElement).value);
+        commitState(resim);
+      });
+    };
+    bind('aName', (v) => (ant.name = v), false);
+    bind('aX', (v) => (ant.x = Number(v)));
+    bind('aY', (v) => (ant.y = Number(v)));
+    bind('aZ', (v) => (ant.z = Number(v)));
+    bind('aPt', (v) => (ant.txPowerDbm = Number(v)));
+    bind('aAz', (v) => (ant.azimuthDeg = Number(v)));
+    bind('aTilt', (v) => (ant.downtiltDeg = Number(v)));
+    bind('aBeam', (v) => (ant.activeBeam = Number(v)), false);
+  }
+}
+
+// 9. UI: KPI & Inspect
+function updateKpiUI(res: SimResult): void {
+  const { kpi } = res;
+  document.getElementById('kpiMode')!.textContent = kpi.modeLabel;
+
+  const covEl = document.getElementById('kpiCov10')!;
+  covEl.textContent = `${kpi.covSinr10Pct.toFixed(1)}%`;
+  covEl.className = `kpi-val ${kpi.covSinr10Pct >= 88 ? 'good' : kpi.covSinr10Pct >= 80 ? 'warn' : 'bad'}`;
+
+  const p5El = document.getElementById('kpiSinrP5')!;
+  p5El.textContent = `${kpi.sinrP5Db.toFixed(1)} dB`;
+  p5El.className = `kpi-val ${kpi.sinrP5Db >= 5 ? 'good' : kpi.sinrP5Db >= 0.5 ? 'warn' : 'bad'}`;
+
+  document.getElementById('kpiSinrMed')!.textContent = `${kpi.sinrMedDb.toFixed(1)} dB`;
+
+  const agvEl = document.getElementById('kpiAgvTput')!;
+  agvEl.textContent = `${kpi.tputP5Agv30Mbps.toFixed(1)} Mbps`;
+  agvEl.className = `kpi-val ${kpi.tputP5Agv30Mbps >= 5 ? 'good' : 'bad'}`;
+
+  document.getElementById('kpiFoot')!.textContent =
+    `30 AGV đạt ≥ 5 Mbps: ${kpi.agv30PctGe5Mbps.toFixed(1)}% · Thời gian tính: ${kpi.computeMs} ms`;
+}
+
+function updateInspectUI(info: PointInspectResult): void {
+  const box = document.getElementById('inspectBox')!;
+  const rayRows = info.rays
+    .slice(0, 5)
+    .map(
+      (r, idx) =>
+        `<div class="mono">#${idx + 1} ${r.nodeId} B${r.beamIdx + 1}: <b>${r.rxPowerDbm.toFixed(1)} dBm</b> (xuyên ${r.nPen}, dội kệ ${r.nRackRef}, sàn ${r.nFloorRef})</div>`
+    )
+    .join('');
+
+  box.innerHTML = `
+    <div class="inspect-grid">
+      <div>Toạ độ: <b class="mono">(${info.x.toFixed(1)}, ${info.y.toFixed(1)}) m</b></div>
+      <div>Nút: <b>${info.servingNodeId}</b> (B${info.servingBeamIdx + 1})</div>
+      <div>RSRP: <b class="mono">${info.rsrpDbm.toFixed(1)} dBm</b></div>
+      <div>SINR: <b class="mono">${info.sinrDb.toFixed(1)} dB</b></div>
+      <div>Tput: <b class="mono">${info.throughputMbps.toFixed(1)} Mbps</b></div>
+      <div>Số tia vẽ: <b>${info.rays.length}</b></div>
+    </div>
+    <div style="border-top:1px solid rgba(148,163,184,0.2);padding-top:4px">${rayRows}</div>
+  `;
+}
+
+// 10. Gắn sự kiện Toolbar & Phím tắt kiểu Revit
+function setAntennaMode(mode: 'aislebeam' | 'ceiling' | 'both'): void {
+  project.activeAntennaMode = mode;
+  for (const a of project.antennas) {
+    a.enabled =
+      mode === 'both' || (mode === 'aislebeam' && a.type === 'aislebeam') || (mode === 'ceiling' && a.type === 'ceiling');
+  }
+  document.querySelectorAll('#modeSwitch button').forEach((b) => {
+    b.classList.toggle('active', (b as HTMLElement).dataset.mode === mode);
+  });
+  commitState(true);
+}
+
+document.querySelectorAll('#modeSwitch button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    setAntennaMode((btn as HTMLElement).dataset.mode as 'aislebeam' | 'ceiling' | 'both');
+  });
+});
+
+document.getElementById('btnRunSim')!.addEventListener('click', () => requestSimulation());
+
+document.getElementById('selTaper')!.addEventListener('change', (e) => {
+  const mode = (e.target as HTMLSelectElement).value as TaperMode;
+  project.simParams.taperMode = mode;
+  project.simParams.circuitLossDb =
+    mode === 'taperB' ? ARRAY_SPEC.circuitLossTaperBDb : ARRAY_SPEC.circuitLossUniformDb;
+  commitState(true);
+});
+
+function setTool(t: 'select' | 'inspect'): void {
+  activeTool = t;
+  document.getElementById('toolSelect')!.classList.toggle('active', t === 'select');
+  document.getElementById('toolInspect')!.classList.toggle('active', t === 'inspect');
+  attachGizmo();
+}
+
+document.getElementById('toolSelect')!.addEventListener('click', () => setTool('select'));
+document.getElementById('toolInspect')!.addEventListener('click', () => setTool('inspect'));
+
+document.getElementById('btnAddRack')!.addEventListener('click', () => {
+  const id = `rack-${Date.now().toString(36)}`;
+  project.objects.push({
+    id,
+    name: `Kệ mới ${project.objects.length + 1}`,
+    kind: 'rack',
+    x: 30,
+    y: 19,
+    z: 0,
+    width: 1.2,
+    depth: 12,
+    height: 8,
+    rotZDeg: 0,
+    material: 'rack',
+    penetrationDb: project.simParams.rackPenetrationDb,
+    reflectionDb: project.simParams.rackReflectionDb,
+  });
+  selectedEntity = { type: 'object', id };
+  commitState(true);
+});
+
+document.getElementById('btnAddAB')!.addEventListener('click', () => {
+  const idx = project.antennas.filter((a) => a.type === 'aislebeam').length + 1;
+  const id = `AB-${idx}`;
+  project.antennas.push({
+    id,
+    name: `AisleBeam ${idx}`,
+    type: 'aislebeam',
+    enabled: true,
+    x: 30,
+    y: 0.3,
+    z: 9.5,
+    azimuthDeg: 90,
+    downtiltDeg: 25,
+    txPowerDbm: 20,
+    activeBeam: -1,
+  });
+  selectedEntity = { type: 'antenna', id };
+  commitState(true);
+});
+
+document.getElementById('btnAddSC')!.addEventListener('click', () => {
+  const idx = project.antennas.filter((a) => a.type === 'ceiling').length + 1;
+  const id = `SC-${idx}`;
+  project.antennas.push({
+    id,
+    name: `Small Cell ${idx}`,
+    type: 'ceiling',
+    enabled: true,
+    x: 30,
+    y: 19,
+    z: 9.5,
+    azimuthDeg: 0,
+    downtiltDeg: 90,
+    txPowerDbm: 20,
+    activeBeam: 0,
+  });
+  selectedEntity = { type: 'antenna', id };
+  commitState(true);
+});
+
+function rotateSelected(): void {
+  if (!selectedEntity) return;
+  if (selectedEntity.type === 'object') {
+    const o = project.objects.find((x) => x.id === selectedEntity!.id);
+    if (o) o.rotZDeg = (o.rotZDeg + 90) % 360;
+  } else {
+    const a = project.antennas.find((x) => x.id === selectedEntity!.id);
+    if (a) a.azimuthDeg = (a.azimuthDeg + 90) % 360;
+  }
+  commitState(true);
+}
+
+function duplicateSelected(): void {
+  if (!selectedEntity) return;
+  if (selectedEntity.type === 'object') {
+    const o = project.objects.find((x) => x.id === selectedEntity!.id);
+    if (!o) return;
+    const copy: SceneBoxObject = { ...o, id: `obj-${Date.now().toString(36)}`, name: `${o.name} (copy)`, x: o.x + 4.5 };
+    project.objects.push(copy);
+    selectedEntity = { type: 'object', id: copy.id };
+  } else {
+    const a = project.antennas.find((x) => x.id === selectedEntity!.id);
+    if (!a) return;
+    const copy: AntennaNode = { ...a, id: `${a.id}-c`, name: `${a.name} (copy)`, x: a.x + 6 };
+    project.antennas.push(copy);
+    selectedEntity = { type: 'antenna', id: copy.id };
+  }
+  commitState(true);
+}
+
+function arraySelected(): void {
+  if (!selectedEntity) {
+    alert('Hãy chọn 1 kệ hoặc 1 anten trước khi dùng Nhân mảng.');
+    return;
+  }
+  const countStr = prompt('Số bản sao muốn tạo thêm (ví dụ 3):', '3');
+  if (!countStr) return;
+  const count = Math.max(1, Math.min(20, parseInt(countStr, 10) || 0));
+  const dxStr = prompt('Khoảng cách dX (m, ví dụ 4.5):', '4.5');
+  const dyStr = prompt('Khoảng cách dY (m, ví dụ 0):', '0');
+  const dx = Number(dxStr) || 0;
+  const dy = Number(dyStr) || 0;
+
+  if (selectedEntity.type === 'object') {
+    const o = project.objects.find((x) => x.id === selectedEntity!.id);
+    if (!o) return;
+    for (let i = 1; i <= count; i++) {
+      project.objects.push({
+        ...o,
+        id: `arr-${Date.now().toString(36)}-${i}`,
+        name: `${o.name} #${i}`,
+        x: snapVal(o.x + dx * i),
+        y: snapVal(o.y + dy * i),
+      });
+    }
+  } else {
+    const a = project.antennas.find((x) => x.id === selectedEntity!.id);
+    if (!a) return;
+    for (let i = 1; i <= count; i++) {
+      project.antennas.push({
+        ...a,
+        id: `${a.id}-${i}`,
+        name: `${a.name} #${i}`,
+        x: snapVal(a.x + dx * i),
+        y: snapVal(a.y + dy * i),
+      });
+    }
+  }
+  commitState(true);
+}
+
+function deleteSelected(): void {
+  if (!selectedEntity) return;
+  if (selectedEntity.type === 'object') {
+    project.objects = project.objects.filter((o) => o.id !== selectedEntity!.id);
+  } else {
+    project.antennas = project.antennas.filter((a) => a.id !== selectedEntity!.id);
+  }
+  selectedEntity = null;
+  commitState(true);
+}
+
+document.getElementById('btnRotate')!.addEventListener('click', rotateSelected);
+document.getElementById('btnDuplicate')!.addEventListener('click', duplicateSelected);
+document.getElementById('btnArray')!.addEventListener('click', arraySelected);
+document.getElementById('btnDelete')!.addEventListener('click', deleteSelected);
+
+document.getElementById('btnUndo')!.addEventListener('click', () => {
+  const prev = history.undo();
+  if (prev) {
+    project = prev;
+    selectedEntity = null;
+    rebuildScene(true);
+  }
+});
+
+document.getElementById('btnRedo')!.addEventListener('click', () => {
+  const next = history.redo();
+  if (next) {
+    project = next;
+    selectedEntity = null;
+    rebuildScene(true);
+  }
+});
+
+document.getElementById('chkSnap')!.addEventListener('change', (e) => {
+  snapEnabled = (e.target as HTMLInputElement).checked;
+  transform.setTranslationSnap(snapEnabled ? 0.5 : null);
+});
+
+// Save / Load JSON & Export PNG
+document.getElementById('btnSaveJson')!.addEventListener('click', () => downloadProjectJson(project));
+const fileInput = document.getElementById('fileLoadJson') as HTMLInputElement;
+document.getElementById('btnLoadJson')!.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', async () => {
+  const f = fileInput.files?.[0];
+  if (!f) return;
+  try {
+    const parsed = JSON.parse(await f.text()) as ProjectState;
+    if (!parsed.objects || !parsed.antennas) throw new Error('File JSON không đúng định dạng dự án.');
+    project = parsed;
+    selectedEntity = null;
+    history.reset(project);
+    rebuildScene(true);
+  } catch (err) {
+    alert(`Lỗi mở file: ${(err as Error).message}`);
+  }
+  fileInput.value = '';
+});
+
+document.getElementById('btnExportPng')!.addEventListener('click', () => {
+  renderer.render(scene, camera);
+  const url = renderer.domElement.toDataURL('image/png');
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `aislebeam-3d-${project.activeAntennaMode}-${Date.now()}.png`;
+  a.click();
+});
+
+// Views
+document.querySelectorAll('.view-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.view-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    setCameraPreset((btn as HTMLElement).dataset.cam!);
+  });
+});
+
+// Layers
+const bindLayer = (id: string, key: keyof typeof layers) => {
+  document.getElementById(id)!.addEventListener('change', (e) => {
+    layers[key] = (e.target as HTMLInputElement).checked;
+    rebuildScene(false);
+  });
+};
+bindLayer('chkHeatmap', 'heatmap');
+bindLayer('chkBeams', 'beams');
+bindLayer('chkAgv', 'agv');
+bindLayer('chkBoresight', 'boresight');
+bindLayer('chkWalls', 'walls');
+bindLayer('chkCargo', 'cargo');
+bindLayer('chkLabels', 'labels');
+
+// Rack penetration override
+document.getElementById('inpRackPen')!.addEventListener('change', (e) => {
+  project.simParams.rackPenetrationDb = Number((e.target as HTMLInputElement).value) || 12;
+  commitState(true);
+});
+
+// Heatmap metric & colorbar scale
+const inpMin = document.getElementById('inpMinVal') as HTMLInputElement;
+const inpMax = document.getElementById('inpMaxVal') as HTMLInputElement;
+const lblUnit = document.getElementById('lblUnit')!;
+
+function refreshHeatmap(): void {
+  if (!currentSim) return;
+  heatmapMgr.render(currentSim, currentMetric, minColorVal, maxColorVal, project.simParams.ueHeightM, layers.heatmap);
+}
+
+document.getElementById('selMetric')!.addEventListener('change', (e) => {
+  currentMetric = (e.target as HTMLSelectElement).value as HeatmapMetric;
+  const def = METRIC_DEFAULTS[currentMetric];
+  minColorVal = def.min;
+  maxColorVal = def.max;
+  inpMin.value = String(def.min);
+  inpMax.value = String(def.max);
+  lblUnit.textContent = def.unit;
+  refreshHeatmap();
+});
+
+inpMin.addEventListener('change', () => {
+  minColorVal = Number(inpMin.value);
+  refreshHeatmap();
+});
+inpMax.addEventListener('change', () => {
+  maxColorVal = Number(inpMax.value);
+  refreshHeatmap();
+});
+
+// AGV controls
+const btnAgvPlay = document.getElementById('btnAgvPlay')!;
+btnAgvPlay.addEventListener('click', () => {
+  agvPaused = !agvPaused;
+  btnAgvPlay.textContent = agvPaused ? '▶ Chạy' : '⏸ Tạm dừng';
+});
+
+const rngSpeed = document.getElementById('rngSpeed') as HTMLInputElement;
+const lblSpeed = document.getElementById('lblSpeed')!;
+rngSpeed.addEventListener('input', () => {
+  agvSpeedScale = Number(rngSpeed.value);
+  lblSpeed.textContent = `${agvSpeedScale.toFixed(1)}×`;
+});
+
+// Phím tắt kiểu Revit
+window.addEventListener('keydown', (e) => {
+  const tag = (e.target as HTMLElement)?.tagName;
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+  if (e.ctrlKey && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    document.getElementById('btnUndo')!.click();
+  } else if (e.ctrlKey && e.key.toLowerCase() === 'y') {
+    e.preventDefault();
+    document.getElementById('btnRedo')!.click();
+  } else if (e.ctrlKey && e.key.toLowerCase() === 'c' && selectedEntity) {
+    const src =
+      selectedEntity.type === 'object'
+        ? project.objects.find((o) => o.id === selectedEntity!.id)
+        : project.antennas.find((a) => a.id === selectedEntity!.id);
+    if (src) clipboardEntity = { type: selectedEntity.type, data: structuredClone(src) };
+  } else if (e.ctrlKey && e.key.toLowerCase() === 'v' && clipboardEntity) {
+    if (clipboardEntity.type === 'object') {
+      const o = clipboardEntity.data as SceneBoxObject;
+      const copy: SceneBoxObject = { ...o, id: `obj-${Date.now().toString(36)}`, x: o.x + 2, y: o.y + 2 };
+      project.objects.push(copy);
+      selectedEntity = { type: 'object', id: copy.id };
+    } else {
+      const a = clipboardEntity.data as AntennaNode;
+      const copy: AntennaNode = { ...a, id: `${a.id}-p`, x: a.x + 3 };
+      project.antennas.push(copy);
+      selectedEntity = { type: 'antenna', id: copy.id };
+    }
+    commitState(true);
+  } else if (e.key.toLowerCase() === 'm') {
+    setTool('select');
+  } else if (e.key.toLowerCase() === 'r') {
+    rotateSelected();
+  } else if (e.key === 'Delete' || e.key === 'Backspace') {
+    deleteSelected();
+  }
+});
+
+// Resize
+const topbarEl = document.querySelector('.topbar') as HTMLElement | null;
+if (topbarEl) {
+  const syncTopbarHeight = () => {
+    document.documentElement.style.setProperty('--topbar-h', `${Math.ceil(topbarEl.getBoundingClientRect().height)}px`);
+  };
+  syncTopbarHeight();
+  new ResizeObserver(syncTopbarHeight).observe(topbarEl);
+}
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// 11. Khởi chạy cảnh & mô phỏng lần đầu
+rebuildScene(true);
+
+const fpsEl = document.getElementById('fpsCounter')!;
+const agvPct5El = document.getElementById('agvPct5')!;
+const agvAvgSinrEl = document.getElementById('agvAvgSinr')!;
+const agvSchedEl = document.getElementById('agvSched')!;
+
+let frames = 0;
+let lastFpsTime = performance.now();
+let lastFrame = performance.now();
+let uiThrottle = 0;
+
+function animate(now: number): void {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - lastFrame) / 1000, 0.1);
+  lastFrame = now;
+
+  if (camAnim) {
+    camAnim.t = Math.min(1, camAnim.t + dt / 0.55);
+    const ease = 1 - Math.pow(1 - camAnim.t, 3);
+    camera.position.lerpVectors(camAnim.startPos, camAnim.endPos, ease);
+    orbit.target.lerpVectors(camAnim.startTarget, camAnim.endTarget, ease);
+    if (camAnim.t >= 1) camAnim = null;
+  }
+
+  const agvStats = agvMgr.update(dt, agvSpeedScale, agvPaused, project.antennas, currentSim, antennaMgr);
+  uiThrottle += dt;
+  if (uiThrottle >= 0.2) {
+    uiThrottle = 0;
+    agvPct5El.textContent = `${agvStats.pctGe5Mbps.toFixed(0)}%`;
+    agvAvgSinrEl.textContent = `${agvStats.avgSinrDb.toFixed(1)} dB`;
+    agvSchedEl.textContent = `Slot #${agvStats.slotIndex}: ${agvStats.scheduledText}`;
+  }
+
+  orbit.update();
+  renderer.render(scene, camera);
+
+  frames++;
+  if (now - lastFpsTime >= 500) {
+    const fps = Math.round((frames * 1000) / (now - lastFpsTime));
+    fpsEl.textContent = `${fps} FPS`;
+    frames = 0;
+    lastFpsTime = now;
+  }
+}
+
+requestAnimationFrame(animate);
