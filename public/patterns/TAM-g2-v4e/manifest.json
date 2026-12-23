@@ -1,0 +1,84 @@
+{
+ "tag": "TAM-g2-v4e",
+ "source_result": "data/antenna/real/mang-20261221-a9-c1-2x8-7beam/result.json",
+ "result_id": "mang-20261221-a9-c1-2x8-7beam",
+ "f_ghz": 3.8,
+ "plane": "azimuth phi=0, trung binh 2 pol, realized gain",
+ "azimuth_step_deg": 1,
+ "sets": {
+  "sau-IL": "sau C1 + Butler + SMA, 1 W vao cong Butler (chua gom hao ngoai Butler 2,7 dB)",
+  "truoc-IL": "mang + mach C1, truoc Butler"
+ },
+ "beams": [
+  {
+   "idx": 0,
+   "file": "beam_0_TAM-g2-v4e.csv",
+   "beta_deg": -135.0,
+   "butler_port": "B2",
+   "peak_deg_truoc_IL": -49.0,
+   "peak_dbi_truoc_IL": 13.82,
+   "peak_dbi_sau_IL": 10.54,
+   "loss_il_db": 3.28
+  },
+  {
+   "idx": 1,
+   "file": "beam_1_TAM-g2-v4e.csv",
+   "beta_deg": -90.0,
+   "butler_port": "B6",
+   "peak_deg_truoc_IL": -31.0,
+   "peak_dbi_truoc_IL": 16.22,
+   "peak_dbi_sau_IL": 12.97,
+   "loss_il_db": 3.25
+  },
+  {
+   "idx": 2,
+   "file": "beam_2_TAM-g2-v4e.csv",
+   "beta_deg": -45.0,
+   "butler_port": "B4",
+   "peak_deg_truoc_IL": -15.0,
+   "peak_dbi_truoc_IL": 16.54,
+   "peak_dbi_sau_IL": 13.21,
+   "loss_il_db": 3.33
+  },
+  {
+   "idx": 3,
+   "file": "beam_3_TAM-g2-v4e.csv",
+   "beta_deg": 0.0,
+   "butler_port": "B8",
+   "peak_deg_truoc_IL": 0.0,
+   "peak_dbi_truoc_IL": 16.53,
+   "peak_dbi_sau_IL": 13.28,
+   "loss_il_db": 3.25
+  },
+  {
+   "idx": 4,
+   "file": "beam_4_TAM-g2-v4e.csv",
+   "beta_deg": 45.0,
+   "butler_port": "B1",
+   "peak_deg_truoc_IL": 15.0,
+   "peak_dbi_truoc_IL": 16.53,
+   "peak_dbi_sau_IL": 13.4,
+   "loss_il_db": 3.13
+  },
+  {
+   "idx": 5,
+   "file": "beam_5_TAM-g2-v4e.csv",
+   "beta_deg": 90.0,
+   "butler_port": "B5",
+   "peak_deg_truoc_IL": 31.0,
+   "peak_dbi_truoc_IL": 16.19,
+   "peak_dbi_sau_IL": 13.05,
+   "loss_il_db": 3.14
+  },
+  {
+   "idx": 6,
+   "file": "beam_6_TAM-g2-v4e.csv",
+   "beta_deg": 135.0,
+   "butler_port": "B3",
+   "peak_deg_truoc_IL": 48.0,
+   "peak_dbi_truoc_IL": 13.73,
+   "peak_dbi_sau_IL": 10.13,
+   "loss_il_db": 3.6
+  }
+ ]
+}

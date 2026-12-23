@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { physToThree } from '../config';
-import { BUTLER_ANGLES_DEG, gainAisleBeam, makeFrame } from '../rf/pattern';
+import { ARRAY_SPEC, N_BEAMS, physToThree } from '../config';
+import { BUTLER_ANGLES_DEG, gainAisleBeam, getDisplayBeamAngleDeg, makeFrame } from '../rf/pattern';
 import type { AntennaNode, CustomHfssPattern, TaperMode } from '../types';
 
 export interface AntennaMeshHandle {
@@ -97,19 +97,20 @@ function createBeamLobeGeometry(
   customPattern: CustomHfssPattern | null
 ): THREE.BufferGeometry {
   const fr = makeFrame(azDeg, tiltDeg);
-  const nAz = 30;
+  const nAz = 34;
   const nEl = 18;
   const positions: number[] = [];
   const indices: number[] = [];
 
-  const beamDeg = BUTLER_ANGLES_DEG[beamIdx] ?? 0;
-  const azMin = Math.max(-86, beamDeg - 38);
-  const azMax = Math.min(86, beamDeg + 38);
-  const elMin = -50;
-  const elMax = 50;
+  const isReal = Boolean(customPattern && customPattern.beamGainsDb.length >= N_BEAMS);
+  const beamDeg = getDisplayBeamAngleDeg(beamIdx, isReal);
+  const azMin = Math.max(-88, beamDeg - 38);
+  const azMax = Math.min(88, beamDeg + 38);
+  const elMin = -48;
+  const elMax = 48;
 
   const minGainDb = -4;
-  const maxGainDb = 18;
+  const maxGainDb = isReal ? 17 : 18;
 
   for (let ie = 0; ie <= nEl; ie++) {
     const thDeg = elMin + ((elMax - elMin) * ie) / nEl;
@@ -155,7 +156,7 @@ function createBeamLobeGeometry(
 
 const BEAM_COLORS = [
   0x38bdf8, 0x22d3ee, 0x2dd4bf, 0x34d399,
-  0x34d399, 0x2dd4bf, 0x22d3ee, 0x38bdf8,
+  0x2dd4bf, 0x22d3ee, 0x38bdf8,
 ];
 
 export class AntennaVisualManager {
@@ -168,6 +169,7 @@ export class AntennaVisualManager {
   private taperMode: TaperMode = 'taperB';
   private outdoor = false;
   private roofHeight = 10;
+  private rescueMode = false;
   private customPattern: CustomHfssPattern | null = null;
 
   constructor(scene: THREE.Scene) {
@@ -182,6 +184,7 @@ export class AntennaVisualManager {
     taperMode?: TaperMode;
     outdoor?: boolean;
     roofHeight?: number;
+    rescueMode?: boolean;
     customPattern?: CustomHfssPattern | null;
   }): void {
     if (opts.showBeams !== undefined) this.showBeams = opts.showBeams;
@@ -190,6 +193,7 @@ export class AntennaVisualManager {
     if (opts.taperMode !== undefined) this.taperMode = opts.taperMode;
     if (opts.outdoor !== undefined) this.outdoor = opts.outdoor;
     if (opts.roofHeight !== undefined) this.roofHeight = opts.roofHeight;
+    if (opts.rescueMode !== undefined) this.rescueMode = opts.rescueMode;
     if (opts.customPattern !== undefined) this.customPattern = opts.customPattern;
   }
 
@@ -244,8 +248,8 @@ export class AntennaVisualManager {
         g.add(panelHolder);
 
         if (this.showBeams) {
-          const maxR = this.outdoor ? 55 : 14.5;
-          for (let b = 0; b < 8; b++) {
+          const maxR = this.outdoor ? 55 : 16.0;
+          for (let b = 0; b < N_BEAMS; b++) {
             const geo = createBeamLobeGeometry(
               ant.azimuthDeg,
               ant.downtiltDeg,
@@ -255,21 +259,33 @@ export class AntennaVisualManager {
               this.customPattern
             );
             const isManualActive = ant.activeBeam === b;
+            // Ở chế độ Kho cứu sóng, mặc định tắt hoàn toàn beam (chỉ bật khi MCU kích hoạt)
+            const initialOpacity = this.rescueMode
+              ? isManualActive
+                ? 0.34
+                : 0
+              : ant.activeBeam === -1
+                ? 0.085
+                : isManualActive
+                  ? 0.36
+                  : 0.025;
             const mat = new THREE.MeshBasicMaterial({
               color: isManualActive ? 0xfacc15 : BEAM_COLORS[b],
               transparent: true,
-              opacity: ant.activeBeam === -1 ? 0.08 : isManualActive ? 0.34 : 0.025,
+              opacity: initialOpacity,
               side: THREE.DoubleSide,
               depthWrite: false,
             });
             const mesh = new THREE.Mesh(geo, mat);
             mesh.renderOrder = 5;
+            mesh.visible = initialOpacity > 0.001;
+            mesh.userData = { beamIdx: b, butlerPort: ARRAY_SPEC.butlerPorts[b] };
             g.add(mesh);
             beamMeshes.push(mesh);
           }
         }
 
-        if (this.showBoresight) {
+        if (this.showBoresight && !this.rescueMode) {
           const fr = makeFrame(ant.azimuthDeg, ant.downtiltDeg);
           const len = ant.downtiltDeg > 2 ? (ant.z - 0.5) / Math.max(0.05, -fr.n.z) : 30;
           const endThree = new THREE.Vector3(fr.n.x * len, fr.n.z * len, fr.n.y * len);
@@ -297,7 +313,6 @@ export class AntennaVisualManager {
           g.add(lbl);
         }
       } else if (ant.type === 'macro') {
-        // Trạm Macro 30 m cho Cảng
         const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.75, ant.z, 10), bracketMat);
         tower.position.y = -ant.z / 2;
         g.add(tower);
@@ -320,7 +335,6 @@ export class AntennaVisualManager {
           g.add(lbl);
         }
       } else {
-        // Small cell trần
         const rodLen = Math.max(0.2, this.roofHeight - ant.z);
         const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, rodLen, 10), bracketMat);
         rod.position.set(0, rodLen / 2, 0);
@@ -338,7 +352,7 @@ export class AntennaVisualManager {
         ring.position.y = -0.06;
         g.add(ring);
 
-        if (this.showBeams) {
+        if (this.showBeams && !this.rescueMode) {
           const cone = new THREE.Mesh(
             new THREE.ConeGeometry(8.5, ant.z - 0.5, 28, 1, true),
             new THREE.MeshBasicMaterial({
@@ -373,15 +387,37 @@ export class AntennaVisualManager {
 
   public highlightActiveBeam(nodeId: string, activeBeamIdx: number): void {
     const h = this.handles.get(nodeId);
-    if (!h || h.beamMeshes.length !== 8) return;
-    for (let b = 0; b < 8; b++) {
-      const mat = h.beamMeshes[b].material as THREE.MeshBasicMaterial;
+    if (!h || h.beamMeshes.length !== N_BEAMS) return;
+    for (let b = 0; b < N_BEAMS; b++) {
+      const m = h.beamMeshes[b];
+      const mat = m.material as THREE.MeshBasicMaterial;
       if (b === activeBeamIdx) {
+        m.visible = true;
         mat.color.setHex(0xfacc15);
         mat.opacity = 0.34;
       } else {
+        m.visible = true;
         mat.color.setHex(BEAM_COLORS[b]);
         mat.opacity = 0.035;
+      }
+    }
+  }
+
+  /** Điều khiển nhiều beam đồng thời (dual-pol K=2) hoặc tắt toàn bộ beam (idle ở chế độ Kho cứu sóng) */
+  public setNodeActiveBeams(nodeId: string, activeBeams: number[]): void {
+    const h = this.handles.get(nodeId);
+    if (!h || h.beamMeshes.length !== N_BEAMS) return;
+    const activeSet = new Set(activeBeams);
+    for (let b = 0; b < N_BEAMS; b++) {
+      const m = h.beamMeshes[b];
+      const mat = m.material as THREE.MeshBasicMaterial;
+      if (activeSet.has(b)) {
+        m.visible = true;
+        mat.color.setHex(activeBeams.length > 1 && b === activeBeams[1] ? 0x22d3ee : 0xfacc15);
+        mat.opacity = 0.36;
+      } else {
+        m.visible = false;
+        mat.opacity = 0;
       }
     }
   }
@@ -390,8 +426,9 @@ export class AntennaVisualManager {
   public applyLiveBeamAngle(nodeId: string, angleDeg: number): number {
     let bestIdx = 0;
     let bestDiff = 999;
-    for (let b = 0; b < BUTLER_ANGLES_DEG.length; b++) {
-      const d = Math.abs(BUTLER_ANGLES_DEG[b] - angleDeg);
+    const refAngles = this.customPattern ? ARRAY_SPEC.tamPeakAnglesDeg : BUTLER_ANGLES_DEG;
+    for (let b = 0; b < N_BEAMS; b++) {
+      const d = Math.abs(refAngles[b] - angleDeg);
       if (d < bestDiff) {
         bestDiff = d;
         bestIdx = b;

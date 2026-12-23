@@ -27,9 +27,10 @@
       </div>
     </div>
 
-    <!-- 3 mô hình mẫu -->
+    <!-- 4 mô hình mẫu -->
     <div class="toolbar-group" id="scenarioSwitch">
       <button data-scenario="warehouse" class="seg-btn active">Kho</button>
+      <button data-scenario="rescue" class="seg-btn">Kho cứu sóng</button>
       <button data-scenario="factory" class="seg-btn">Phân xưởng</button>
       <button data-scenario="port" class="seg-btn">Cảng</button>
     </div>
@@ -41,15 +42,17 @@
       <button data-mode="both" class="seg-btn">Cả hai</button>
     </div>
 
-    <!-- RF Run + Taper / HFSS -->
+    <!-- RF Run + Pattern TAM-g2-v4e / HFSS -->
     <div class="toolbar-group">
       <button id="btnRunSim" class="primary-btn" title="Chạy dò tia trên Web Worker">▶ Mô phỏng</button>
-      <select id="selTaper" class="mini-select" title="Pattern mảng 2×8">
-        <option value="taperB" selected>Taper B (−5.4 dB)</option>
-        <option value="uniform">Đều v7 (−4.5 dB)</option>
-        <option value="hfss">CSV HFSS (chưa nạp)</option>
+      <select id="selTaper" class="mini-select" title="Pattern mảng 2×8 7 beam B">
+        <option value="tam_sau_il" selected>TAM-g2-v4e sau-IL (+2.7 dB)</option>
+        <option value="tam_truoc_il">TAM-g2-v4e trước-IL (+6.0 dB)</option>
+        <option value="taperB">Lý thuyết 7B Taper B (−5.4 dB)</option>
+        <option value="uniform">Lý thuyết 7B Đều (−4.5 dB)</option>
+        <option value="custom_csv">CSV HFSS tự chọn (1–7 beam)</option>
       </select>
-      <button class="tool-btn" id="btnLoadHfss" title="Quản lý & nạp nhóm file CSV từ HFSS (1–8 beam)">📡 HFSS</button>
+      <button class="tool-btn" id="btnLoadHfss" title="Quản lý & nạp nhóm file CSV từ HFSS (1–7 beam)">📡 HFSS</button>
       <input type="file" id="fileHfssCsv" accept=".csv,.txt" multiple hidden />
     </div>
 
@@ -132,7 +135,7 @@
       <div class="card-title">Lớp hiển thị (Layers)</div>
       <div class="layer-grid">
         <label><input type="checkbox" id="chkHeatmap" checked /> Heatmap</label>
-        <label><input type="checkbox" id="chkBeams" checked /> 8 Beam 3D</label>
+        <label><input type="checkbox" id="chkBeams" checked /> 7 Beam 3D</label>
         <label><input type="checkbox" id="chkAgv" checked /> Xe/AGV</label>
         <label><input type="checkbox" id="chkBoresight" checked /> Tia trục</label>
         <label><input type="checkbox" id="chkWalls" checked /> Khung</label>
@@ -160,6 +163,9 @@
         <span>Tần số / BW / NF</span>
         <span class="mono">3.8 GHz · 100 MHz · 9 dB</span>
       </div>
+      <div id="patternNoticeBadge" class="pattern-notice">
+        ⚠ Pattern tạm <b>TAM-g2-v4e</b> · đã gồm IL Butler + 2,7 dB ngoài Butler · elevation chưa phải pattern thật
+      </div>
     </section>
   </aside>
 
@@ -174,10 +180,12 @@
         <span>Đại lượng</span>
         <select id="selMetric" class="mini-select">
           <option value="sinr" selected>SINR (dB)</option>
+          <option value="sinr_base">SINR nền (3 cell trần)</option>
+          <option value="sinr_rescue">SINR sau cứu sóng</option>
           <option value="rsrp">RSRP (dBm)</option>
           <option value="throughput">Thông lượng (Mbps)</option>
           <option value="srv">Nút phục vụ</option>
-          <option value="beam">Beam Butler (0–7)</option>
+          <option value="beam">Beam Butler (0–6)</option>
           <option value="diff">Hiệu SINR (B − A)</option>
         </select>
       </div>
@@ -233,9 +241,65 @@
       </div>
     </section>
 
+    <!-- Card Kho cứu sóng (MCU T-016) — chỉ hiện ở scenario rescue -->
+    <section class="card rescue-card hidden" id="rescueCard">
+      <div class="card-title">
+        <span>Kho cứu sóng (MCU T-016)</span>
+        <span id="rescueModeBadge" class="status-badge">BẬT</span>
+      </div>
+      <div class="form-row">
+        <span>Chính sách</span>
+        <select id="selRescuePolicy" class="mini-select">
+          <option value="base" selected>Mức 1 (T-016 cơ bản)</option>
+          <option value="final">Mức 2 (FINAL ≥4 Mbps)</option>
+        </select>
+      </div>
+      <div class="rescue-inputs-2">
+        <label class="rescue-lbl">Trễ cảnh báo (s)
+          <input type="number" id="inpAlertDelay" value="1.0" min="0" max="15" step="0.5" />
+        </label>
+        <label class="rescue-lbl">Tuổi vị trí (s)
+          <input type="number" id="inpPosAge" value="1.0" min="0" max="5" step="0.5" />
+        </label>
+      </div>
+      <div class="form-row" style="margin-top:4px">
+        <span>Xuyên kệ</span>
+        <div class="rack-pen-btns">
+          <button class="mini-btn" data-rack-pen="6">6 dB</button>
+          <button class="mini-btn accent-mini" data-rack-pen="12">12 dB</button>
+          <button class="mini-btn" data-rack-pen="18">18 dB</button>
+        </div>
+      </div>
+      <div class="ab-actions" style="grid-template-columns:1fr 1fr;margin-top:5px">
+        <button class="mini-btn" id="btnHeatmapBase">Heatmap nền</button>
+        <button class="mini-btn accent-mini" id="btnHeatmapRescue">Heatmap sau cứu</button>
+      </div>
+      <button class="mini-btn danger-toggle" id="btnTrackerLost" style="width:100%;margin-top:5px">⚠ Mất tracker (&gt;5s): TẮT</button>
+      <div class="rescue-kpi-grid">
+        <div class="kpi-box">
+          <span class="kpi-label">Mất sóng sau cứu</span>
+          <span class="kpi-val" id="rescueLostPct">—</span>
+        </div>
+        <div class="kpi-box">
+          <span class="kpi-label">Tput p5</span>
+          <span class="kpi-val" id="rescueP5Tput">—</span>
+        </div>
+        <div class="kpi-box">
+          <span class="kpi-label">% &lt; 4 Mbps</span>
+          <span class="kpi-val" id="rescueUnder4Pct">—</span>
+        </div>
+        <div class="kpi-box">
+          <span class="kpi-label">Hàng chờ FIFO</span>
+          <span class="kpi-val" id="rescueFifo">0</span>
+        </div>
+      </div>
+      <div class="rescue-counts mono" id="rescueCounts">Bình thường: — · Mất: — · Chờ: — · Cứu: —</div>
+      <div class="rescue-nodes mono" id="rescueNodesBox">N1: nghỉ · N2: nghỉ · N3: nghỉ</div>
+    </section>
+
     <section class="card">
       <div class="card-title">
-        <span>Polar 8 Beam &amp; CDF SINR</span>
+        <span>Polar 7 Beam &amp; CDF SINR</span>
       </div>
       <div class="charts-stack">
         <canvas id="polarCanvas" width="256" height="122" class="rf-canvas"></canvas>
@@ -394,8 +458,8 @@
     <div class="modal-card">
       <div class="modal-header">
         <div>
-          <div class="modal-title">📡 Quản lý Pattern CSV HFSS (Quét 1–8 Beam)</div>
-          <div class="modal-sub">Tải lên 1 file đơn (tự xoay 8 hướng) hoặc chọn cùng lúc tối đa 8 file CSV (Beam 1 → Beam 8) mà không cần sửa file.</div>
+          <div class="modal-title">📡 Quản lý Pattern CSV HFSS (Quét 1–7 Beam)</div>
+          <div class="modal-sub">Tải lên 1 file đơn (tự xoay 7 hướng) hoặc chọn cùng lúc tối đa 7 file CSV (Beam 1 → Beam 7, phương án B) mà không cần sửa file.</div>
         </div>
         <button id="btnCloseHfss" class="tool-btn">✕</button>
       </div>

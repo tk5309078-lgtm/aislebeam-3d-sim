@@ -1,0 +1,154 @@
+{
+  "peaksOk": true,
+  "signCheck": {
+    "totalValid": 1896,
+    "matchNode": 1812,
+    "matchNodeAndBeam": 1552
+  },
+  "rows": [
+    {
+      "pen": 6,
+      "pol": "base",
+      "ref": {
+        "mat_song": 54.9,
+        "tp_p5": 3.6,
+        "duoi4mbps_pct": 5.9
+      },
+      "rTheory": {
+        "mat_song": 69.5,
+        "tp_p5": 0.09,
+        "duoi4mbps_pct": 18.1
+      },
+      "rTamSau": {
+        "mat_song": 65.5,
+        "tp_p5": 0.19,
+        "duoi4mbps_pct": 9.1
+      },
+      "rTamTruoc": {
+        "mat_song": 66.9,
+        "tp_p5": 0.15,
+        "duoi4mbps_pct": 11.7
+      }
+    },
+    {
+      "pen": 6,
+      "pol": "final",
+      "ref": {
+        "mat_song": 79.7,
+        "tp_p5": 4.47,
+        "duoi4mbps_pct": 3.7
+      },
+      "rTheory": {
+        "mat_song": 82.8,
+        "tp_p5": 0.06,
+        "duoi4mbps_pct": 18.5
+      },
+      "rTamSau": {
+        "mat_song": 71.8,
+        "tp_p5": 0.17,
+        "duoi4mbps_pct": 9.2
+      },
+      "rTamTruoc": {
+        "mat_song": 73.1,
+        "tp_p5": 0.16,
+        "duoi4mbps_pct": 11.4
+      }
+    },
+    {
+      "pen": 12,
+      "pol": "base",
+      "ref": {
+        "mat_song": 41,
+        "tp_p5": 2.13,
+        "duoi4mbps_pct": 8.3
+      },
+      "rTheory": {
+        "mat_song": 64.1,
+        "tp_p5": 0.03,
+        "duoi4mbps_pct": 16
+      },
+      "rTamSau": {
+        "mat_song": 68.1,
+        "tp_p5": 0.02,
+        "duoi4mbps_pct": 12
+      },
+      "rTamTruoc": {
+        "mat_song": 61.8,
+        "tp_p5": 0.03,
+        "duoi4mbps_pct": 10.6
+      }
+    },
+    {
+      "pen": 12,
+      "pol": "final",
+      "ref": {
+        "mat_song": 69.4,
+        "tp_p5": 4.53,
+        "duoi4mbps_pct": 3.9
+      },
+      "rTheory": {
+        "mat_song": 85.7,
+        "tp_p5": 0.31,
+        "duoi4mbps_pct": 8.6
+      },
+      "rTamSau": {
+        "mat_song": 73.4,
+        "tp_p5": 4.49,
+        "duoi4mbps_pct": 1.3
+      },
+      "rTamTruoc": {
+        "mat_song": 71.2,
+        "tp_p5": 4.35,
+        "duoi4mbps_pct": 4.6
+      }
+    },
+    {
+      "pen": 18,
+      "pol": "base",
+      "ref": {
+        "mat_song": 47.7,
+        "tp_p5": 0.79,
+        "duoi4mbps_pct": 12.8
+      },
+      "rTheory": {
+        "mat_song": 71.3,
+        "tp_p5": 0.05,
+        "duoi4mbps_pct": 16.4
+      },
+      "rTamSau": {
+        "mat_song": 78.2,
+        "tp_p5": 0.25,
+        "duoi4mbps_pct": 12.5
+      },
+      "rTamTruoc": {
+        "mat_song": 69.5,
+        "tp_p5": 0.81,
+        "duoi4mbps_pct": 9.8
+      }
+    },
+    {
+      "pen": 18,
+      "pol": "final",
+      "ref": {
+        "mat_song": 72.4,
+        "tp_p5": 3.92,
+        "duoi4mbps_pct": 5.2
+      },
+      "rTheory": {
+        "mat_song": 85.3,
+        "tp_p5": 3.43,
+        "duoi4mbps_pct": 11.1
+      },
+      "rTamSau": {
+        "mat_song": 62.7,
+        "tp_p5": 3.77,
+        "duoi4mbps_pct": 8.2
+      },
+      "rTamTruoc": {
+        "mat_song": 62.7,
+        "tp_p5": 3.77,
+        "duoi4mbps_pct": 8.1
+      }
+    }
+  ]
+}

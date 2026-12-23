@@ -1,4 +1,4 @@
-import { ARRAY_SPEC } from '../config';
+import { ARRAY_SPEC, N_BEAMS } from '../config';
 import type { CustomHfssPattern, HfssCsvEntry, TaperMode } from '../types';
 
 export interface Vec3 {
@@ -19,19 +19,25 @@ const RAD2DEG = 180 / Math.PI;
 export const LAMBDA = ARRAY_SPEC.c / ARRAY_SPEC.freqHz;
 export const K_WAVE = (2 * Math.PI) / LAMBDA;
 
-export const BUTLER_SIN: readonly number[] = (() => {
-  const vals: number[] = [];
-  for (let i = 1; i <= 4; i++) {
-    const s = ((2 * i - 1) * Math.PI) / 8 / (K_WAVE * ARRAY_SPEC.dxM);
-    vals.push(-s, s);
-  }
-  vals.sort((a, b) => a - b);
-  return vals;
-})();
+/**
+ * 7 beam phương án B của nhóm (β = -135, -90, -45, 0, +45, +90, +135°; B7 β=180° nối tải 50 Ω):
+ * sinθ = (β / 360) * λ / dx  -> góc hình học ±15.3°, ±31.8°, ±52.1°, 0°
+ * Pattern thật HFSS TAM-g2-v4e có đỉnh: -49°, -31°, -15°, 0°, +15°, +31°, +48°
+ */
+export const BUTLER_7_BETA_DEG: readonly number[] = [-135, -90, -45, 0, 45, 90, 135];
+
+export const BUTLER_SIN: readonly number[] = BUTLER_7_BETA_DEG.map(
+  (beta) => (beta / 360) * (LAMBDA / ARRAY_SPEC.dxM)
+);
 
 export const BUTLER_ANGLES_DEG: readonly number[] = BUTLER_SIN.map(
   (s) => Math.asin(Math.max(-1, Math.min(1, s))) * RAD2DEG
 );
+
+export function getDisplayBeamAngleDeg(beamIdx: number, useRealTam: boolean): number {
+  if (useRealTam) return ARRAY_SPEC.tamPeakAnglesDeg[beamIdx] ?? 0;
+  return BUTLER_ANGLES_DEG[beamIdx] ?? 0;
+}
 
 export function makeFrame(azDeg: number, tiltDeg: number): AntennaFrame {
   const a = azDeg * DEG2RAD;
@@ -42,14 +48,14 @@ export function makeFrame(azDeg: number, tiltDeg: number): AntennaFrame {
     z: -Math.sin(t),
   };
   const h: Vec3 = {
-    x: -Math.sin(a),
-    y: Math.cos(a),
+    x: Math.sin(a),
+    y: -Math.cos(a),
     z: 0,
   };
   const v: Vec3 = {
-    x: n.y * h.z - n.z * h.y,
-    y: n.z * h.x - n.x * h.z,
-    z: n.x * h.y - n.y * h.x,
+    x: h.y * n.z - h.z * n.y,
+    y: h.z * n.x - h.x * n.z,
+    z: h.x * n.y - h.y * n.x,
   };
   return { n, h, v };
 }
@@ -62,7 +68,12 @@ function sampleGainArray(phDeg: number, gainsDb: number[], azMinDeg: number, azS
   return gainsDb[i0] + (gainsDb[i1] - gainsDb[i0]) * frac;
 }
 
-/** Gain anten mảng 2×8 AisleBeam (dBi) – hỗ trợ Taper B, Đều v7, 1 file CSV hoặc nhóm 8 file CSV HFSS */
+/**
+ * Gain anten mảng 2×8 AisleBeam (dBi) cho 7 beam (beamIdx 0..6):
+ * - Pattern thật HFSS nhiều file (TAM-g2-v4e, 7 file bước 1°): ánh xạ 1–1 beamGainsDb[beamIdx].
+ *   Elevation dùng công thức gần đúng (HPBW đứng thật ~36°; ghi chú chưa phải pattern 3D thật).
+ * - Pattern lý thuyết 7 beam B: array factor taper B / đều × element pattern.
+ */
 export function gainAisleBeam(
   dx: number,
   dy: number,
@@ -81,22 +92,30 @@ export function gainAisleBeam(
 
   if (customPattern && customPattern.beamGainsDb.length > 0) {
     const nFiles = customPattern.beamGainsDb.length;
-    const gElAtt = Math.min(12 * (th / 55) ** 2, 20);
+    // Elevation chưa phải pattern thật (HPBW đứng mảng 2 phần tử ~36°)
+    const gElAtt = Math.min(12 * (th / 36) ** 2, 20);
+    // Mặt sau mảng (xl < 0) suy giảm front-to-back ~20 dB
+    const backAtt = xl < 0 ? 20 : 0;
+
     if (nFiles === 1) {
-      // 1 file CSV đơn: dịch góc sang 8 hướng Butler
       const beamDeg = BUTLER_ANGLES_DEG[beamIdx] ?? 0;
-      const gAz = sampleGainArray(ph - beamDeg, customPattern.beamGainsDb[0], customPattern.azMinDeg, customPattern.azStepDeg);
-      return gAz - gElAtt;
+      const gAz = sampleGainArray(
+        ph - beamDeg,
+        customPattern.beamGainsDb[0],
+        customPattern.azMinDeg,
+        customPattern.azStepDeg
+      );
+      return gAz - gElAtt - backAtt;
     }
-    // Nhóm nhiều file CSV (quét beam thật): mỗi beam lấy trực tiếp bảng gain của file tương ứng
-    const mappedIdx = Math.min(nFiles - 1, Math.floor((beamIdx * nFiles) / 8));
-    const table = customPattern.beamGainsDb[mappedIdx];
+
+    // Ánh xạ 1–1 đúng theo beamIdx (0..6) — không dùng floor(beamIdx * nFiles / 8)
+    const table = customPattern.beamGainsDb[Math.min(beamIdx, nFiles - 1)];
     const gAz = sampleGainArray(ph, table, customPattern.azMinDeg, customPattern.azStepDeg);
-    return gAz - gElAtt;
+    return gAz - gElAtt - backAtt;
   }
 
+  // Pattern lý thuyết 7 beam B
   const ge = 6 - Math.min(12 * (ph / 70) ** 2 + 12 * (th / 70) ** 2, 25);
-
   const weights = taperMode === 'taperB' ? ARRAY_SPEC.taperB : ARRAY_SPEC.taperUniform;
   const sinS = BUTLER_SIN[beamIdx] ?? 0;
   const kd = K_WAVE * ARRAY_SPEC.dxM;
@@ -148,8 +167,8 @@ export function throughputMbps(sinrDb: number, bandwidthMHz = 100): number {
 }
 
 /**
- * Đọc 1 file CSV xuất từ HFSS mà không bắt người dùng tự chỉnh sửa file.
- * Trả về HfssCsvEntry (kèm trạng thái valid/error để người dùng xem & xoá file lỗi).
+ * Đọc 1 file CSV pattern từ HFSS (bỏ qua dòng '#').
+ * Giữ nguyên độ phân giải bước 1° (181 mẫu từ -90°..+90°), vẫn tương thích file bước 5° cũ.
  */
 export function parseSingleHfssCsvEntry(csvText: string, fileName: string): HfssCsvEntry {
   const id = `csv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -178,16 +197,18 @@ export function parseSingleHfssCsvEntry(csvText: string, fileName: string): Hfss
       id,
       name: fileName,
       valid: false,
-      error: 'Không tìm thấy đủ dòng số dạng (Góc [deg], Gain [dBi])',
+      error: 'Không tìm thấy đủ dòng số dạng (angle_deg, gain_dbi)',
       sampleCount: samples.length,
       peakGainDb: 0,
+      azStepDeg: 1,
       gainsDb: [],
     };
   }
 
   samples.sort((a, b) => a.ang - b.ang);
+
   const azMinDeg = -90;
-  const azStepDeg = 5;
+  const azStepDeg = 1;
   const gainsDb: number[] = [];
   let peak = -999;
 
@@ -216,18 +237,42 @@ export function parseSingleHfssCsvEntry(csvText: string, fileName: string): Hfss
     valid: true,
     sampleCount: samples.length,
     peakGainDb: peak,
+    azStepDeg,
     gainsDb,
   };
 }
 
-/** Gộp các file CSV hợp lệ trong danh sách thành CustomHfssPattern (1 file hoặc nhóm 2–8 file quét beam) */
-export function buildCustomPatternFromEntries(entries: HfssCsvEntry[]): CustomHfssPattern | null {
-  const valid = entries.filter((e) => e.valid && e.gainsDb.length > 0).slice(0, 8);
+export function buildCustomPatternFromEntries(
+  entries: HfssCsvEntry[],
+  tag?: string
+): CustomHfssPattern | null {
+  const valid = entries.filter((e) => e.valid && e.gainsDb.length > 0).slice(0, N_BEAMS);
   if (valid.length === 0) return null;
   return {
-    name: valid.length === 1 ? valid[0].name : `${valid.length} file beam HFSS`,
+    name: tag ?? (valid.length === 1 ? valid[0].name : `${valid.length} file beam HFSS`),
+    tag,
     azMinDeg: -90,
-    azStepDeg: 5,
+    azStepDeg: valid[0].azStepDeg || 1,
     beamGainsDb: valid.map((e) => e.gainsDb),
   };
+}
+
+/** Nạp sẵn 7 file CSV pattern tạm TAM-g2-v4e từ public/patterns/TAM-g2-v4e/ */
+export async function loadBuiltinTamPattern(
+  variant: 'sau-IL' | 'truoc-IL'
+): Promise<{ entries: HfssCsvEntry[]; pattern: CustomHfssPattern }> {
+  const base = `${import.meta.env.BASE_URL}patterns/TAM-g2-v4e/${variant}`;
+  const entries: HfssCsvEntry[] = [];
+  for (let b = 0; b < N_BEAMS; b++) {
+    const fname = `beam_${b}_TAM-g2-v4e.csv`;
+    const res = await fetch(`${base}/${fname}`);
+    if (!res.ok) throw new Error(`Không tải được ${fname} (HTTP ${res.status})`);
+    const txt = await res.text();
+    const entry = parseSingleHfssCsvEntry(txt, fname);
+    if (!entry.valid) throw new Error(`File ${fname} không hợp lệ: ${entry.error}`);
+    entries.push(entry);
+  }
+  const tag = variant === 'sau-IL' ? 'TAM-g2-v4e (sau-IL)' : 'TAM-g2-v4e (trước-IL)';
+  const pattern = buildCustomPatternFromEntries(entries, tag)!;
+  return { entries, pattern };
 }

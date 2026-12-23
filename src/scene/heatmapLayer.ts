@@ -42,10 +42,12 @@ const CATEGORICAL_RGB: [number, number, number][] = [
 
 export const METRIC_DEFAULTS: Record<HeatmapMetric, { min: number; max: number; unit: string; label: string }> = {
   sinr: { min: -5, max: 30, unit: 'dB', label: 'SINR (dB)' },
+  sinr_base: { min: -5, max: 25, unit: 'dB', label: 'SINR nền 3 cell trần (dB)' },
+  sinr_rescue: { min: -5, max: 25, unit: 'dB', label: 'SINR sau cứu sóng (dB)' },
   rsrp: { min: -95, max: -45, unit: 'dBm', label: 'RSRP (dBm)' },
   throughput: { min: 0, max: 400, unit: 'Mbps', label: 'Thông lượng (Mbps)' },
   srv: { min: 0, max: 4, unit: '', label: 'Nút phục vụ' },
-  beam: { min: 0, max: 7, unit: '', label: 'Beam Butler (0–7)' },
+  beam: { min: 0, max: 6, unit: '', label: 'Beam B (0–6)' },
   diff: { min: -15, max: 15, unit: 'dB', label: 'Hiệu SINR (B − A)' },
 };
 
@@ -106,11 +108,15 @@ export class HeatmapLayer {
           rgb = divergingColor((delta - minVal) / span);
         } else {
           const arr =
-            metric === 'sinr'
-              ? result.sinr
-              : metric === 'rsrp'
-                ? result.rsrp
-                : result.throughput;
+            metric === 'sinr_base'
+              ? result.sinrBase ?? result.sinr
+              : metric === 'sinr_rescue'
+                ? result.sinrRescue ?? result.sinr
+                : metric === 'sinr'
+                  ? result.sinr
+                  : metric === 'rsrp'
+                    ? result.rsrp
+                    : result.throughput;
           rgb = turboColor((arr[idx] - minVal) / span);
         }
 
