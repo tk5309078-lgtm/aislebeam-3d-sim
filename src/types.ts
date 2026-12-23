@@ -8,7 +8,7 @@ export interface MaterialSpec {
   color: string;
 }
 
-export type ScenarioId = 'warehouse' | 'factory' | 'port';
+export type ScenarioId = 'warehouse' | 'rescue' | 'factory' | 'port';
 
 export type SceneObjKind =
   | 'rack'
@@ -41,6 +41,8 @@ export interface SceneBoxObject {
 
 export type AntennaType = 'aislebeam' | 'ceiling' | 'macro';
 export type TaperMode = 'taperB' | 'uniform';
+export type PatternSource = 'tam_sau_il' | 'tam_truoc_il' | 'taperB' | 'uniform' | 'custom_csv';
+export type RescuePolicyMode = 'base' | 'final';
 
 export interface AntennaNode {
   id: string;
@@ -53,10 +55,11 @@ export interface AntennaNode {
   azimuthDeg: number;
   downtiltDeg: number;
   txPowerDbm: number;
+  /** Active beam index (0..6) or -1 = auto */
   activeBeam: number;
 }
 
-export type HeatmapMetric = 'sinr' | 'rsrp' | 'throughput' | 'srv' | 'beam' | 'diff';
+export type HeatmapMetric = 'sinr' | 'sinr_base' | 'sinr_rescue' | 'rsrp' | 'throughput' | 'srv' | 'beam' | 'diff';
 
 export interface HfssCsvEntry {
   id: string;
@@ -65,19 +68,16 @@ export interface HfssCsvEntry {
   error?: string;
   sampleCount: number;
   peakGainDb: number;
-  /** Bảng gain (dBi) theo góc azimuth -90..+90 bước 5° (37 mẫu) */
+  azStepDeg: number;
   gainsDb: number[];
 }
 
 export interface CustomHfssPattern {
   name: string;
+  tag?: string;
   azStepDeg: number;
   azMinDeg: number;
-  /**
-   * Danh sách pattern theo beam:
-   * - Nếu length === 1: 1 đồ thị đơn -> tự dịch góc sang 8 hướng Butler
-   * - Nếu length > 1 (tối đa 8): mỗi phần tử ứng trực tiếp với 1 beam Butler (0..7), không dịch góc giả lập
-   */
+  /** 1 file -> dịch góc sang 7 hướng; N files (7) -> ánh xạ 1–1 beamIdx -> beamGainsDb[beamIdx] */
   beamGainsDb: number[][];
 }
 
@@ -91,12 +91,14 @@ export interface SimParams {
   ueHeightM: number;
   gridStepM: number;
   taperMode: TaperMode;
+  patternSource: PatternSource;
   circuitLossDb: number;
   maxBounces: number;
   outdoor: boolean;
   vehicleCount: number;
   useCustomPattern: boolean;
   customPattern: CustomHfssPattern | null;
+  rescueMode: boolean;
 }
 
 export interface RayPath {
@@ -144,6 +146,14 @@ export interface SimResult {
   aisleMask: Uint8Array;
   rsrp: Float32Array;
   sinr: Float32Array;
+  /** SINR nền 3 cell trần (dùng cho chế độ Kho cứu sóng) */
+  sinrBase?: Float32Array;
+  /** SINR tốt nhất sau cứu (cell j + beam tốt nhất) */
+  sinrRescue?: Float32Array;
+  /** Công suất tuyến tính (mW) của 3 cell trần: [cell * N + idx] */
+  ceilPowers?: Float32Array;
+  /** Công suất tuyến tính (mW) của 3 nút × 7 beam: [(node * 7 + beam) * N + idx] */
+  beamPowers?: Float32Array;
   throughput: Float32Array;
   srvNode: Int16Array;
   srvBeam: Int16Array;

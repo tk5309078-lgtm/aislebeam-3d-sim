@@ -2,12 +2,13 @@ import './style.css';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { ARRAY_SPEC, MATERIALS, threeToPhys } from './config';
+import { ARRAY_SPEC, MATERIALS, N_BEAMS, threeToPhys } from './config';
 import { downloadProjectJson, UndoHistory } from './editor/history';
 import { createScenarioProject } from './presets/scenarios';
 import {
   buildCustomPatternFromEntries,
-  BUTLER_ANGLES_DEG,
+  getDisplayBeamAngleDeg,
+  loadBuiltinTamPattern,
   parseSingleHfssCsvEntry,
 } from './rf/pattern';
 import { AgvSystem } from './scene/agvSystem';
@@ -21,11 +22,14 @@ import { AiChatbotController } from './ui/chatbot';
 import { CanvasVideoRecorder, showToast } from './ui/toast';
 import type {
   AntennaNode,
+  CustomHfssPattern,
   HeatmapMetric,
   HfssCsvEntry,
   MaterialId,
+  PatternSource,
   PointInspectResult,
   ProjectState,
+  RescuePolicyMode,
   SavedSnapshot,
   ScenarioId,
   SceneBoxObject,
@@ -326,6 +330,7 @@ function rebuildScene(runSim = false): void {
     outdoor,
     roofHeight: height,
     customPattern: project.simParams.useCustomPattern ? project.simParams.customPattern : null,
+    rescueMode: project.simParams.rescueMode,
   });
   antennaMgr.rebuild(project.antennas, selectedAntIds);
 
@@ -343,14 +348,65 @@ function commitState(runSim = true): void {
   rebuildScene(runSim);
 }
 
+const rescueCardEl = document.getElementById('rescueCard')!;
+const patternNoticeEl = document.getElementById('patternNoticeBadge')!;
+
+function isUsingRealTamPattern(): boolean {
+  return (
+    project.simParams.useCustomPattern &&
+    project.simParams.patternSource !== 'uniform' &&
+    project.simParams.patternSource !== 'taperB'
+  );
+}
+
+function updatePatternNotice(): void {
+  const src = project.simParams.patternSource;
+  if (src === 'tam_sau_il') {
+    patternNoticeEl.className = 'pattern-notice';
+    patternNoticeEl.innerHTML =
+      '⚠ Pattern tạm <b>TAM-g2-v4e (sau-IL)</b> · đã gồm IL Butler + 2,7 dB ngoài Butler · elevation chưa phải pattern thật';
+  } else if (src === 'tam_truoc_il') {
+    patternNoticeEl.className = 'pattern-notice';
+    patternNoticeEl.innerHTML =
+      '⚠ Pattern tạm <b>TAM-g2-v4e (trước-IL)</b> · cộng 6,0 dB hao tổng ước tính (Butler ~3,3 + ngoài 2,7 dB) · elevation chưa phải pattern thật';
+  } else if (src === 'custom_csv') {
+    patternNoticeEl.className = 'pattern-notice';
+    patternNoticeEl.innerHTML =
+      '📡 Đang dùng <b>CSV HFSS tự chọn</b> (bước 1°/5°) · elevation chưa phải pattern thật';
+  } else {
+    patternNoticeEl.className = 'pattern-notice theory';
+    patternNoticeEl.innerHTML =
+      `ℹ Pattern <b>lý thuyết 7 beam B (${src === 'taperB' ? 'Taper B' : 'Đều'})</b> · hao mạch ${project.simParams.circuitLossDb.toFixed(1)} dB`;
+  }
+}
+
+function syncRescueControlsUI(): void {
+  const cfg = agvMgr.rescueEngine.getConfig();
+  (document.getElementById('selRescuePolicy') as HTMLSelectElement).value = cfg.policy;
+  (document.getElementById('inpAlertDelay') as HTMLInputElement).value = String(cfg.alertDelayS);
+  (document.getElementById('inpPosAge') as HTMLInputElement).value = String(cfg.maxPosAgeS);
+  const btnLost = document.getElementById('btnTrackerLost')!;
+  btnLost.classList.toggle('active', cfg.trackerLost);
+  btnLost.textContent = cfg.trackerLost
+    ? '⚠ Mất tracker (>5s): BẬT (đã nhả beam)'
+    : '⚠ Mất tracker (>5s): TẮT';
+  document.querySelectorAll('[data-rack-pen]').forEach((b) => {
+    const pen = Number((b as HTMLElement).dataset.rackPen);
+    b.classList.toggle('accent-mini', Math.abs(project.simParams.rackPenetrationDb - pen) < 0.1);
+  });
+  (document.getElementById('inpRackPen') as HTMLInputElement).value = String(project.simParams.rackPenetrationDb);
+}
+
 function updateScenarioChrome(): void {
   const { width, depth, height } = project.warehouse;
   const sub =
     project.scenario === 'warehouse'
       ? `Nhà kho ${width}×${depth}×${height} m · 30 AGV`
-      : project.scenario === 'factory'
-        ? `Phân xưởng ${width}×${depth}×${height} m · 20 AMR`
-        : `Cảng ${width}×${depth} m (ngoài trời) · 20 Xe`;
+      : project.scenario === 'rescue'
+        ? `Kho cứu sóng ${width}×${depth}×${height} m · 3 cell + 3 AB nghỉ`
+        : project.scenario === 'factory'
+          ? `Phân xưởng ${width}×${depth}×${height} m · 20 AMR`
+          : `Cảng ${width}×${depth} m (ngoài trời) · 20 Xe`;
   document.getElementById('brandSub')!.textContent = sub;
   document.getElementById('btnBaselineMode')!.textContent =
     project.scenario === 'port' ? 'Macro (1)' : 'Cell trần';
@@ -359,13 +415,22 @@ function updateScenarioChrome(): void {
       ? '20 Xe đầu kéo & Beam Steering'
       : project.scenario === 'factory'
         ? '20 AMR & Beam Steering'
-        : '30 AGV & Beam Steering';
+        : project.scenario === 'rescue'
+          ? '30 AGV & Cứu sóng MCU'
+          : '30 AGV & Beam Steering';
   document.getElementById('lblKpiVeh')!.textContent =
     project.scenario === 'port'
       ? 'Tput 5% (20 Xe)'
       : project.scenario === 'factory'
         ? 'Tput 5% (20 AMR)'
         : 'Tput 5% (30 AGV)';
+
+  rescueCardEl.classList.toggle('hidden', project.scenario !== 'rescue');
+  syncRescueControlsUI();
+  updatePatternNotice();
+
+  const selTaperEl = document.getElementById('selTaper') as HTMLSelectElement;
+  selTaperEl.value = project.simParams.patternSource;
 
   document.querySelectorAll('#scenarioSwitch button').forEach((b) => {
     b.classList.toggle('active', (b as HTMLElement).dataset.scenario === project.scenario);
@@ -378,8 +443,69 @@ function updateScenarioChrome(): void {
   gridSel.value = String(project.simParams.gridStepM);
 }
 
+const builtinTamCache: Partial<
+  Record<'sau-IL' | 'truoc-IL', { entries: HfssCsvEntry[]; pattern: CustomHfssPattern }>
+> = {};
+
+async function applyPatternSource(src: PatternSource, runSim = true): Promise<void> {
+  project.simParams.patternSource = src;
+  if (src === 'tam_sau_il' || src === 'tam_truoc_il') {
+    const variant = src === 'tam_sau_il' ? 'sau-IL' : 'truoc-IL';
+    project.simParams.circuitLossDb =
+      variant === 'sau-IL' ? ARRAY_SPEC.externalLossOutsideButlerDb : ARRAY_SPEC.lossBeforeButlerDb;
+    try {
+      let data = builtinTamCache[variant];
+      if (!data) {
+        data = await loadBuiltinTamPattern(variant);
+        builtinTamCache[variant] = data;
+      }
+      hfssEntries = data.entries.slice();
+      project.simParams.customPattern = data.pattern;
+      project.simParams.useCustomPattern = true;
+      renderHfssList();
+    } catch (err) {
+      showToast(`Không nạp được TAM-g2-v4e (${variant}): ${(err as Error).message}. Dùng lý thuyết 7B.`, 'warn');
+      project.simParams.patternSource = 'taperB';
+      project.simParams.useCustomPattern = false;
+      project.simParams.taperMode = 'taperB';
+      project.simParams.circuitLossDb = ARRAY_SPEC.circuitLossTaperBDb;
+    }
+  } else if (src === 'custom_csv') {
+    if (!project.simParams.customPattern) {
+      showToast('Chưa nạp CSV HFSS. Hãy bấm nút "📡 HFSS" để tải 1–7 file CSV.', 'warn');
+      selTaper.value = project.simParams.taperMode;
+      return;
+    }
+    project.simParams.useCustomPattern = true;
+  } else {
+    project.simParams.useCustomPattern = false;
+    project.simParams.taperMode = src as TaperMode;
+    project.simParams.circuitLossDb =
+      src === 'taperB' ? ARRAY_SPEC.circuitLossTaperBDb : ARRAY_SPEC.circuitLossUniformDb;
+  }
+  updatePatternNotice();
+  selTaper.value = project.simParams.patternSource;
+  if (runSim) commitState(true);
+  else rebuildScene(false);
+}
+
 function switchScenario(sc: ScenarioId): void {
+  const prevSrc = project.simParams.patternSource;
+  const prevCustom = project.simParams.customPattern;
+  const prevUseCustom = project.simParams.useCustomPattern;
+  const prevLoss = project.simParams.circuitLossDb;
+  const prevTaper = project.simParams.taperMode;
+
   project = createScenarioProject(sc);
+  // Giữ lại pattern đang chọn (mặc định TAM-g2-v4e sau-IL) khi chuyển kịch bản
+  project.simParams.patternSource = prevSrc;
+  project.simParams.customPattern = prevCustom ?? builtinTamCache['sau-IL']?.pattern ?? null;
+  project.simParams.useCustomPattern = prevCustom ? prevUseCustom : project.simParams.customPattern !== null;
+  project.simParams.taperMode = prevTaper;
+  if (prevCustom || prevSrc === 'taperB' || prevSrc === 'uniform') {
+    project.simParams.circuitLossDb = prevLoss;
+  }
+
   history.reset(project);
   selectedObjIds.clear();
   selectedAntIds.clear();
@@ -391,6 +517,12 @@ function switchScenario(sc: ScenarioId): void {
   warehouseMgr.showMeasure(null, null);
   heatmapMgr.showInspectRays(null);
   agvMgr.configure(sc, project.simParams.vehicleCount, project.simParams.ueHeightM);
+  if (sc === 'rescue') {
+    agvMgr.rescueEngine.reset();
+    setMetric('sinr_base');
+  } else if (currentMetric === 'sinr_base' || currentMetric === 'sinr_rescue') {
+    setMetric('sinr');
+  }
 
   const rngCut = document.getElementById('rngCutZ') as HTMLInputElement;
   rngCut.max = String(project.warehouse.height + 5);
@@ -398,8 +530,12 @@ function switchScenario(sc: ScenarioId): void {
   warehouseMgr.setCutHeight(100);
   document.getElementById('lblCutZ')!.textContent = 'Tắt';
 
-  rebuildScene(true);
+  const needsBootTam = !project.simParams.customPattern && (prevSrc === 'tam_sau_il' || prevSrc === 'tam_truoc_il');
+  rebuildScene(!needsBootTam);
   setCameraPreset('overview', true);
+  if (needsBootTam) {
+    void applyPatternSource(prevSrc, true);
+  }
 }
 
 // 7. Pointer interaction (Select / Multi-select / Inspect / Measure)
@@ -546,10 +682,11 @@ function renderPropertyInspector(): void {
     const beamOpts =
       ant.type === 'aislebeam'
         ? `<option value="-1" ${ant.activeBeam === -1 ? 'selected' : ''}>Tự động theo slot</option>` +
-          BUTLER_ANGLES_DEG.map(
-            (deg, i) =>
-              `<option value="${i}" ${ant.activeBeam === i ? 'selected' : ''}>Beam ${i + 1} (${deg > 0 ? '+' : ''}${deg.toFixed(1)}°)</option>`
-          ).join('')
+          Array.from({ length: N_BEAMS }, (_, i) => {
+            const deg = getDisplayBeamAngleDeg(i, isUsingRealTamPattern());
+            const port = ARRAY_SPEC.butlerPorts[i] ?? '';
+            return `<option value="${i}" ${ant.activeBeam === i ? 'selected' : ''}>Beam ${i + 1} · ${port} (${deg > 0 ? '+' : ''}${deg.toFixed(0)}°)</option>`;
+          }).join('')
         : `<option value="0">${ant.type === 'macro' ? 'Macro Sector 120°' : 'Omni trần (g_ceil)'}</option>`;
 
     propEl.innerHTML = `
@@ -682,21 +819,7 @@ document.getElementById('btnRunSim')!.addEventListener('click', () => requestSim
 
 const selTaper = document.getElementById('selTaper') as HTMLSelectElement;
 selTaper.addEventListener('change', () => {
-  const v = selTaper.value;
-  if (v === 'hfss') {
-    if (!project.simParams.customPattern) {
-      alert('Chưa nạp file CSV HFSS. Hãy bấm nút "📡 HFSS" để chọn file CSV pattern từ HFSS.');
-      selTaper.value = project.simParams.taperMode;
-      return;
-    }
-    project.simParams.useCustomPattern = true;
-  } else {
-    project.simParams.useCustomPattern = false;
-    project.simParams.taperMode = v as TaperMode;
-    project.simParams.circuitLossDb =
-      v === 'taperB' ? ARRAY_SPEC.circuitLossTaperBDb : ARRAY_SPEC.circuitLossUniformDb;
-  }
-  commitState(true);
+  void applyPatternSource(selTaper.value as PatternSource, true);
 });
 
 const fileHfss = document.getElementById('fileHfssCsv') as HTMLInputElement;
@@ -708,19 +831,21 @@ let hfssEntries: HfssCsvEntry[] = [];
 function renderHfssList(): void {
   const validCount = hfssEntries.filter((e) => e.valid).length;
   const errCount = hfssEntries.length - validCount;
-  hfssSummaryEl.textContent = `${validCount} file hợp lệ (tối đa 8 beam) · ${errCount} file lỗi`;
+  hfssSummaryEl.textContent = `${validCount} file hợp lệ (tối đa ${N_BEAMS} beam) · ${errCount} file lỗi`;
 
-  const opt = selTaper.querySelector('option[value="hfss"]')!;
-  opt.textContent =
-    validCount === 0
-      ? 'CSV HFSS (chưa nạp)'
-      : validCount === 1
-        ? `CSV HFSS (1 file xoay 8 beam)`
-        : `CSV HFSS (${Math.min(8, validCount)}/8 beam)`;
+  const opt = selTaper.querySelector('option[value="custom_csv"]');
+  if (opt) {
+    opt.textContent =
+      validCount === 0
+        ? 'CSV HFSS tự chọn (chưa nạp)'
+        : validCount === 1
+          ? 'CSV HFSS (1 file xoay 7 beam)'
+          : `CSV HFSS (${Math.min(N_BEAMS, validCount)}/${N_BEAMS} beam)`;
+  }
 
   if (hfssEntries.length === 0) {
     hfssListEl.innerHTML =
-      '<p class="hint">Chưa có file CSV nào. Bấm <b>+ Chọn file CSV</b> để tải 1 file đơn hoặc nhóm tối đa 8 file beam từ HFSS.</p>';
+      `<p class="hint">Chưa có file CSV nào. Bấm <b>+ Chọn file CSV</b> để tải 1 file đơn hoặc nhóm tối đa ${N_BEAMS} file beam từ HFSS.</p>`;
     return;
   }
 
@@ -729,12 +854,13 @@ function renderHfssList(): void {
     .map((e) => {
       if (e.valid) {
         beamNum++;
-        const tag = beamNum <= 8 ? `Beam ${beamNum}` : 'Dư (>8)';
+        const port = ARRAY_SPEC.butlerPorts[beamNum - 1] ?? '';
+        const tag = beamNum <= N_BEAMS ? `B${beamNum - 1} (${port})` : `Dư (>${N_BEAMS})`;
         return `
           <div class="hfss-row">
             <div class="hfss-info">
               <div class="hfss-name"><span class="beam-badge">${tag}</span>${e.name}</div>
-              <div class="hfss-meta mono">Peak: ${e.peakGainDb.toFixed(1)} dBi · ${e.sampleCount} điểm góc</div>
+              <div class="hfss-meta mono">Peak: ${e.peakGainDb.toFixed(1)} dBi · ${e.sampleCount} điểm góc (bước ${e.azStepDeg}°)</div>
             </div>
             <button class="tool-btn danger" data-del-hfss="${e.id}" title="Xoá file này">✕</button>
           </div>
@@ -767,7 +893,9 @@ function syncHfssToProject(runSim: boolean): void {
   project.simParams.customPattern = pat;
   if (!pat) {
     project.simParams.useCustomPattern = false;
-    if (selTaper.value === 'hfss') selTaper.value = project.simParams.taperMode;
+    project.simParams.patternSource = project.simParams.taperMode;
+    selTaper.value = project.simParams.taperMode;
+    updatePatternNotice();
   }
   if (runSim) commitState(true);
 }
@@ -800,7 +928,9 @@ document.getElementById('btnApplyHfss')!.addEventListener('click', () => {
   }
   project.simParams.customPattern = pat;
   project.simParams.useCustomPattern = true;
-  selTaper.value = 'hfss';
+  project.simParams.patternSource = 'custom_csv';
+  selTaper.value = 'custom_csv';
+  updatePatternNotice();
   hfssModal.classList.add('hidden');
   commitState(true);
 });
@@ -1234,6 +1364,60 @@ rngSpeed.addEventListener('input', () => {
   lblSpeed.textContent = `${agvSpeedScale.toFixed(1)}×`;
 });
 
+// Rescue Mode (MCU T-016) controls
+document.getElementById('selRescuePolicy')!.addEventListener('change', (e) => {
+  const policy = (e.target as HTMLSelectElement).value as RescuePolicyMode;
+  agvMgr.rescueEngine.setConfig({
+    policy,
+    alertDelayS: policy === 'final' ? 5.0 : 1.0,
+  });
+  agvMgr.rescueEngine.reset();
+  syncRescueControlsUI();
+  showToast(
+    policy === 'final'
+      ? 'Đã bật chính sách Mức 2 (FINAL ≥4 Mbps, trễ 5s)'
+      : 'Đã bật chính sách Mức 1 (T-016 cơ bản, trễ 1s)',
+    'info'
+  );
+});
+document.getElementById('inpAlertDelay')!.addEventListener('change', (e) => {
+  const val = Math.max(0, Math.min(15, Number((e.target as HTMLInputElement).value) || 0));
+  agvMgr.rescueEngine.setConfig({ alertDelayS: val });
+});
+document.getElementById('inpPosAge')!.addEventListener('change', (e) => {
+  const val = Math.max(0, Math.min(5, Number((e.target as HTMLInputElement).value) || 0));
+  agvMgr.rescueEngine.setConfig({ maxPosAgeS: val });
+});
+document.querySelectorAll('[data-rack-pen]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const pen = Number((btn as HTMLElement).dataset.rackPen);
+    project.simParams.rackPenetrationDb = pen;
+    agvMgr.rescueEngine.reset();
+    syncRescueControlsUI();
+    commitState(true);
+    showToast(`Đã đổi xuyên kệ = ${pen} dB & reset thống kê cứu sóng`, 'info');
+  });
+});
+document.getElementById('btnHeatmapBase')!.addEventListener('click', () => {
+  setMetric('sinr_base');
+  showToast('Đang hiện Heatmap SINR nền (3 cell trần)', 'info');
+});
+document.getElementById('btnHeatmapRescue')!.addEventListener('click', () => {
+  setMetric('sinr_rescue');
+  showToast('Đang hiện Heatmap SINR sau cứu sóng', 'info');
+});
+document.getElementById('btnTrackerLost')!.addEventListener('click', () => {
+  const next = !agvMgr.rescueEngine.getConfig().trackerLost;
+  agvMgr.rescueEngine.setConfig({ trackerLost: next });
+  syncRescueControlsUI();
+  showToast(
+    next
+      ? '⚠ Đã giả lập mất tracker (>5s): toàn bộ beam AisleBeam nhả về nghỉ!'
+      : 'Đã khôi phục tracker — MCU cứu sóng hoạt động lại.',
+    next ? 'warn' : 'success'
+  );
+});
+
 // 10b. Live IoT Firebase Bridge + 500ms Watchdog + Alert Banner
 let iotActive = false;
 let latestLiveBeamIndices = new Set<number>();
@@ -1528,6 +1712,13 @@ let lastFpsTime = performance.now();
 let lastFrame = performance.now();
 let uiThrottle = 0;
 
+const rescueLostPctEl = document.getElementById('rescueLostPct')!;
+const rescueP5TputEl = document.getElementById('rescueP5Tput')!;
+const rescueUnder4PctEl = document.getElementById('rescueUnder4Pct')!;
+const rescueFifoEl = document.getElementById('rescueFifo')!;
+const rescueCountsEl = document.getElementById('rescueCounts')!;
+const rescueNodesBoxEl = document.getElementById('rescueNodesBox')!;
+
 function animate(now: number): void {
   requestAnimationFrame(animate);
   const dt = Math.min((now - lastFrame) / 1000, 0.1);
@@ -1548,13 +1739,39 @@ function animate(now: number): void {
   }
 
   warehouseMgr.updateAnimations(dt * agvSpeedScale, agvPaused);
-  const agvStats = agvMgr.update(dt, agvSpeedScale, agvPaused, project.antennas, currentSim, antennaMgr);
+  const useRealTam = isUsingRealTamPattern();
+  const agvStats = agvMgr.update(
+    dt,
+    agvSpeedScale,
+    agvPaused,
+    project.antennas,
+    currentSim,
+    antennaMgr,
+    useRealTam
+  );
   uiThrottle += dt;
   if (uiThrottle >= 0.2) {
     uiThrottle = 0;
     agvPct5El.textContent = `${agvStats.pctGe5Mbps.toFixed(0)}%`;
     agvAvgSinrEl.textContent = `${agvStats.avgSinrDb.toFixed(1)} dB`;
     agvSchedEl.textContent = `Slot #${agvStats.slotIndex}: ${agvStats.scheduledText}`;
+    if (agvStats.rescueStats && project.scenario === 'rescue') {
+      const rs = agvStats.rescueStats;
+      rescueLostPctEl.textContent = `${rs.lostTimePct.toFixed(1)}%`;
+      rescueP5TputEl.textContent = `${rs.p5TputMbps.toFixed(2)} Mbps`;
+      rescueUnder4PctEl.textContent = `${rs.pctUnder4Mbps.toFixed(1)}%`;
+      rescueFifoEl.textContent = String(rs.fifoCount);
+      rescueCountsEl.textContent =
+        `Bình thường: ${rs.counts.normal} · Mất: ${rs.counts.lost} · Chờ: ${rs.counts.queued} · Cứu: ${rs.counts.rescued}`;
+      rescueNodesBoxEl.textContent = rs.nodes
+        .map((n) => {
+          const active = n.activeSlots
+            .map((s) => `B${s.beamIdx}(${s.butlerPort}, ${s.robotCount}xe${s.attDb > 0 ? `, -${s.attDb}dB` : ''})`)
+            .join('+');
+          return `N${n.nodeIdx + 1}: ${active || 'nghỉ'}`;
+        })
+        .join(' · ');
+    }
     drawPolarPatternChart(
       polarCanvas,
       project.simParams.taperMode,

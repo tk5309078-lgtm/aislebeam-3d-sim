@@ -113,7 +113,7 @@ export class WarehouseSceneManager {
 
     const lineMat = new THREE.MeshBasicMaterial({ color: 0xeab308, transparent: true, opacity: 0.45 });
 
-    if (scenario === 'warehouse') {
+    if (scenario === 'warehouse' || scenario === 'rescue') {
       for (const yPos of [4.65, 33.35]) {
         const strip = new THREE.Mesh(new THREE.PlaneGeometry(width - 2, 0.14), lineMat);
         strip.rotation.x = -Math.PI / 2;

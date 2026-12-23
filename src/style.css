@@ -1024,3 +1024,88 @@ body.ui-hidden .ai-drawer {
   opacity: 0;
   pointer-events: none;
 }
+
+/* T-017 Pattern tạm notice & Rescue Mode card */
+.pattern-notice {
+  margin-top: 6px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  font-size: 10px;
+  line-height: 1.38;
+  color: #fef3c7;
+  background: rgba(180, 83, 9, 0.24);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.pattern-notice.theory {
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.65);
+  border-color: rgba(148, 163, 184, 0.3);
+}
+
+.rescue-card {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.rescue-card.hidden {
+  display: none;
+}
+
+.rescue-inputs-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.rescue-lbl {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.rescue-lbl input {
+  width: 100%;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid var(--panel-border);
+  color: #f8fafc;
+  padding: 3px 5px;
+  border-radius: 5px;
+  font-size: 11px;
+}
+
+.rack-pen-btns {
+  display: flex;
+  gap: 4px;
+}
+
+.danger-toggle.active {
+  background: rgba(220, 38, 38, 0.78);
+  border-color: #fca5a5;
+  color: #ffffff;
+}
+
+.rescue-kpi-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.rescue-counts {
+  margin-top: 5px;
+  font-size: 10px;
+  color: #e2e8f0;
+  padding-top: 4px;
+  border-top: 1px solid var(--panel-border);
+}
+
+.rescue-nodes {
+  margin-top: 3px;
+  font-size: 9.8px;
+  color: #7dd3fc;
+  line-height: 1.4;
+  word-break: break-word;
+}

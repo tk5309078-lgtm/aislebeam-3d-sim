@@ -1,9 +1,10 @@
-import { BUTLER_ANGLES_DEG, gainAisleBeam, makeFrame } from '../rf/pattern';
+import { ARRAY_SPEC, N_BEAMS } from '../config';
+import { gainAisleBeam, getDisplayBeamAngleDeg, makeFrame } from '../rf/pattern';
 import type { CustomHfssPattern, SimResult, TaperMode } from '../types';
 
 /**
- * Vẽ biểu đồ cực (Polar Radiation Pattern 2D) của 8 beam Butler theo thời gian thực,
- * highlight beam đang hoạt động (từ slot scheduler).
+ * Vẽ biểu đồ cực (Polar Radiation Pattern 2D) của 7 beam B (hoặc pattern tạm TAM-g2-v4e),
+ * highlight các beam đang bật theo thời gian thực.
  */
 export function drawPolarPatternChart(
   canvas: HTMLCanvasElement,
@@ -21,8 +22,8 @@ export function drawPolarPatternChart(
   const cx = W / 2;
   const cy = H - 14;
   const R = Math.min(W * 0.46, H - 24);
+  const isReal = Boolean(customPattern && customPattern.beamGainsDb.length >= N_BEAMS);
 
-  // Nền bán nguyệt radar (-90° .. +90°)
   ctx.save();
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
   ctx.lineWidth = 1;
@@ -32,7 +33,6 @@ export function drawPolarPatternChart(
     ctx.stroke();
   }
 
-  // Các tia chia góc -60°, -30°, 0°, +30°, +60°
   ctx.fillStyle = 'rgba(148, 163, 184, 0.7)';
   ctx.font = '10px ui-monospace, monospace';
   ctx.textAlign = 'center';
@@ -47,17 +47,15 @@ export function drawPolarPatternChart(
     ctx.fillText(`${deg > 0 ? '+' : ''}${deg}°`, lx, ly);
   }
 
-  // Vẽ 8 búp sóng Butler (dải -10 dBi .. +18 dBi)
   const fr = makeFrame(90, 0);
   const minDb = -8;
-  const maxDb = 18;
+  const maxDb = isReal ? 17 : 18;
 
-  for (let b = 0; b < 8; b++) {
+  for (let b = 0; b < N_BEAMS; b++) {
     const isActive = activeBeams.has(b);
     ctx.beginPath();
     for (let deg = -88; deg <= 88; deg += 2) {
       const ph = (deg * Math.PI) / 180;
-      // local vector: xl = cos(ph), yl = sin(ph), zl = 0 -> phys (fr.n*xl + fr.h*yl)
       const dx = Math.cos(ph) * fr.n.x + Math.sin(ph) * fr.h.x;
       const dy = Math.cos(ph) * fr.n.y + Math.sin(ph) * fr.h.y;
       const dz = Math.cos(ph) * fr.n.z + Math.sin(ph) * fr.h.z;
@@ -79,15 +77,16 @@ export function drawPolarPatternChart(
     }
   }
 
-  // Nhãn các beam đang bật
   const activeTxt =
     activeBeams.size > 0
       ? 'Bật: ' +
         Array.from(activeBeams)
           .sort((a, b) => a - b)
-          .map((b) => `B${b + 1}(${BUTLER_ANGLES_DEG[b]?.toFixed(0)}°)`)
+          .map((b) => `B${b}(${ARRAY_SPEC.butlerPorts[b]}:${getDisplayBeamAngleDeg(b, isReal).toFixed(0)}°)`)
           .join(' ')
-      : '8 Beam Butler (±7.6°..±67.1°)';
+      : isReal
+        ? '7 Beam TAM-g2-v4e (−49°..+48°)'
+        : '7 Beam B (−52°..+52°)';
   ctx.fillStyle = '#a5f3fc';
   ctx.textAlign = 'left';
   ctx.fillText(activeTxt, 6, 12);
@@ -103,10 +102,6 @@ function buildSortedAisleSinr(res: SimResult): Float32Array {
   return new Float32Array(vals);
 }
 
-/**
- * Vẽ biểu đồ CDF SINR (chuẩn báo cáo khoa học IEEE) cho kết quả hiện tại
- * và so sánh trực tiếp đường cong A (đối chứng) vs B (AisleBeam) nếu đã lưu.
- */
 export function drawSinrCdfChart(
   canvas: HTMLCanvasElement,
   current: SimResult | null,
@@ -129,15 +124,13 @@ export function drawSinrCdfChart(
 
   const minX = -10;
   const maxX = 40;
-  const xOf = (s: number) => padL + (Math.max(0, Math.min(1, (s - minX) / (maxX - minX)))) * pw;
+  const xOf = (s: number) => padL + Math.max(0, Math.min(1, (s - minX) / (maxX - minX))) * pw;
   const yOf = (p: number) => padT + (1 - p) * ph;
 
-  // Khung & lưới
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
   ctx.lineWidth = 1;
   ctx.strokeRect(padL, padT, pw, ph);
 
-  // Vạch mốc SINR = 10 dB và CDF = 5%
   ctx.save();
   ctx.setLineDash([3, 3]);
   ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
@@ -153,7 +146,6 @@ export function drawSinrCdfChart(
   ctx.stroke();
   ctx.restore();
 
-  // Nhãn trục
   ctx.fillStyle = '#94a3b8';
   ctx.font = '9.5px ui-monospace, monospace';
   ctx.textAlign = 'center';

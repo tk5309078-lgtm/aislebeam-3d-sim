@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { N_BEAMS } from '../config';
 import type {
   AntennaNode,
   PointInspectResult,
@@ -32,7 +33,7 @@ interface BoxAABB {
 }
 
 interface PlaneFace {
-  axis: 0 | 1 | 2; // 0 = X plane, 1 = Y plane (container walls), 2 = Z plane (floor)
+  axis: 0 | 1 | 2;
   coord: number;
   normalSign: -1 | 1;
   lo1: number;
@@ -164,7 +165,7 @@ function segmentPenetrationLoss(
     if (t1 - t0 > 1e-3) {
       lossDb += b.penDb;
       count++;
-      if (lossDb >= 70) break; // đã chắn hoàn toàn
+      if (lossDb >= 70) break;
     }
   }
   return { lossDb, count };
@@ -179,7 +180,6 @@ function buildPlanes(boxes: BoxAABB[], w: number, d: number, floorRefDb: number)
         { axis: 0, coord: b.x1, normalSign: 1, lo1: b.y0, hi1: b.y1, lo2: b.z0, hi2: b.z1, refDb: b.refDb }
       );
     } else if (b.isContainer) {
-      // Container xếp dọc X -> mặt dài là mặt Y (y0 và y1) phản xạ dọc lối xe!
       planes.push(
         { axis: 1, coord: b.y0, normalSign: -1, lo1: b.x0, hi1: b.x1, lo2: b.z0, hi2: b.z1, refDb: b.refDb },
         { axis: 1, coord: b.y1, normalSign: 1, lo1: b.x0, hi1: b.x1, lo2: b.z0, hi2: b.z1, refDb: b.refDb }
@@ -220,7 +220,6 @@ function traceSingleReflection(
     return { qx: pl.coord, qy, qz, L: Math.hypot(px - ix, py - ty, pz - tz) };
   }
 
-  // axis === 1 (Y plane, container side)
   if ((ty - pl.coord) * s <= 1e-4 || (py - pl.coord) * s <= 1e-4) return null;
   const iy = 2 * pl.coord - ty;
   const t = (pl.coord - iy) / (py - iy);
@@ -341,7 +340,7 @@ function computePointPowers(
     } else if (frame) {
       let bestDbm = -999;
       let bestB = 0;
-      for (let b = 0; b < 8; b++) {
+      for (let b = 0; b < N_BEAMS; b++) {
         const g = gainAisleBeam(ux, uy, uz, frame, b, params.taperMode, customPat);
         const rxDbm = effPt + g - pathLoss;
         outBeamPow[b] += Math.pow(10, rxDbm / 10);
@@ -392,7 +391,7 @@ function computePointPowers(
       );
     }
 
-    // 3. Phản xạ bậc 1 trên mặt kệ (X) hoặc mặt container (Y) lân cận
+    // 3. Phản xạ bậc 1 trên mặt kệ / container lân cận
     const maxNear = params.outdoor ? 32 : 9.5;
     for (let i = 0; i < wallPlanes.length; i++) {
       const pl = wallPlanes[i];
@@ -419,7 +418,7 @@ function computePointPowers(
     }
   }
 
-  // 4. Phản xạ bậc 2 trong lối đi kệ (nhà kho)
+  // 4. Phản xạ bậc 2 trong lối đi kệ
   if (params.maxBounces >= 2 && aislePairs.length > 0) {
     for (let a = 0; a < aislePairs.length; a++) {
       const [leftFace, rightFace] = aislePairs[a];
@@ -471,7 +470,7 @@ function buildAislePairs(boxes: BoxAABB[]): [PlaneFace, PlaneFace][] {
 function runSimulation(req: SimRequest): SimResult {
   const t0 = performance.now();
   const { warehouse, objects, params } = req;
-  const activeAnts = req.antennas.filter((a) => a.enabled);
+  const activeAnts = params.rescueMode ? req.antennas : req.antennas.filter((a) => a.enabled);
   const step = params.gridStepM;
   const nx = Math.floor(warehouse.width / step);
   const ny = Math.floor(warehouse.depth / step);
@@ -505,7 +504,6 @@ function runSimulation(req: SimRequest): SimResult {
         if (isDefaultWarehouse) {
           if (py > 5 && py < 33) aisleMask[idx] = 1;
         } else {
-          // Phân xưởng & Cảng: toàn bộ khu vực lưu thông không bị vật cản chiếm chỗ
           aisleMask[idx] = 1;
         }
       }
@@ -517,17 +515,17 @@ function runSimulation(req: SimRequest): SimResult {
 
   const nNodes = activeAnts.length;
   const nodeIds = activeAnts.map((a) => a.id);
-  const nodeBeamCounts = activeAnts.map((a) => (a.type === 'aislebeam' ? 8 : 1));
+  const nodeBeamCounts = activeAnts.map((a) => (a.type === 'aislebeam' ? N_BEAMS : 1));
   const frames = activeAnts.map((a) =>
     a.type === 'aislebeam' || a.type === 'macro' ? makeFrame(a.azimuthDeg, a.downtiltDeg) : null
   );
 
   const nodePowers: Float32Array[] = activeAnts.map((a) =>
-    new Float32Array((a.type === 'aislebeam' ? 8 : 1) * N)
+    new Float32Array((a.type === 'aislebeam' ? N_BEAMS : 1) * N)
   );
   const bestNodePow = activeAnts.map(() => new Float32Array(N));
   const bestNodeBeam = activeAnts.map(() => new Int16Array(N));
-  const tmpPow = new Float64Array(8);
+  const tmpPow = new Float64Array(N_BEAMS);
 
   for (let j = 0; j < nNodes; j++) {
     const ant = activeAnts[j];
@@ -611,6 +609,113 @@ function runSimulation(req: SimRequest): SimResult {
     };
   }
 
+  // CHẾ ĐỘ KHO CỨU SÓNG: 3 cell trần là mạng nền, 3 nút AisleBeam j chuyển tiếp cho cell j
+  if (params.rescueMode) {
+    const ceilIndices = activeAnts.map((a, idx) => (a.type === 'ceiling' ? idx : -1)).filter((i) => i >= 0);
+    const abIndices = activeAnts.map((a, idx) => (a.type === 'aislebeam' ? idx : -1)).filter((i) => i >= 0);
+    const nCeil = ceilIndices.length;
+    const nAb = abIndices.length;
+
+    const sinrBase = new Float32Array(N);
+    const sinrRescue = new Float32Array(N);
+    const ceilPowers = new Float32Array(nCeil * N);
+    const beamPowers = new Float32Array(nAb * N_BEAMS * N);
+
+    for (let c = 0; c < nCeil; c++) {
+      ceilPowers.set(bestNodePow[ceilIndices[c]], c * N);
+    }
+    for (let a = 0; a < nAb; a++) {
+      beamPowers.set(nodePowers[abIndices[a]], a * N_BEAMS * N);
+    }
+
+    const aisleIndices: number[] = [];
+    for (let idx = 0; idx < N; idx++) {
+      if (inRack[idx]) continue;
+      let maxC = 0;
+      let sumC = 0;
+      let bestC = 0;
+      for (let c = 0; c < nCeil; c++) {
+        const p = ceilPowers[c * N + idx];
+        sumC += p;
+        if (p > maxC) {
+          maxC = p;
+          bestC = c;
+        }
+      }
+      const sBase = 10 * Math.log10(Math.max(maxC, 1e-18) / (sumC - maxC + noiseMw));
+      sinrBase[idx] = sBase;
+
+      let bestAfter = sBase;
+      let bestNodeJ = bestC;
+      let bestBeamB = 0;
+      for (let j = 0; j < nAb; j++) {
+        const pCellJ = j < nCeil ? ceilPowers[j * N + idx] : 0;
+        const iOtherCells = sumC - pCellJ;
+        for (let b = 0; b < N_BEAMS; b++) {
+          const pBeam = beamPowers[(j * N_BEAMS + b) * N + idx];
+          const sTry = 10 * Math.log10(Math.max(pCellJ + pBeam, 1e-18) / (iOtherCells + noiseMw));
+          if (sTry > bestAfter) {
+            bestAfter = sTry;
+            bestNodeJ = j;
+            bestBeamB = b;
+          }
+        }
+      }
+      sinrRescue[idx] = bestAfter;
+      sinr[idx] = bestAfter;
+      rsrp[idx] = 10 * Math.log10(Math.max(maxC, 1e-18));
+      throughput[idx] = throughputMbps(bestAfter, params.bandwidthMHz);
+      srvNode[idx] = bestNodeJ;
+      srvBeam[idx] = bestBeamB;
+      if (aisleMask[idx]) aisleIndices.push(idx);
+    }
+
+    const aisleSinr = new Float32Array(aisleIndices.length);
+    let cntGt10 = 0;
+    let cntGe5 = 0;
+    for (let i = 0; i < aisleIndices.length; i++) {
+      const s = sinrRescue[aisleIndices[i]];
+      aisleSinr[i] = s;
+      if (s > 10) cntGt10++;
+      if (throughputMbps(s, params.bandwidthMHz) / 10 >= 5.0) cntGe5++;
+    }
+    aisleSinr.sort();
+
+    const patTag = params.useCustomPattern && params.customPattern ? params.customPattern.name : 'Lý thuyết 7 beam B';
+    return {
+      nx,
+      ny,
+      step,
+      width: warehouse.width,
+      depth: warehouse.depth,
+      inRack,
+      aisleMask,
+      rsrp,
+      sinr,
+      sinrBase,
+      sinrRescue,
+      ceilPowers,
+      beamPowers,
+      throughput,
+      srvNode,
+      srvBeam,
+      nodeIds: abIndices.map((i) => activeAnts[i].id),
+      nodeBeamCounts: abIndices.map(() => N_BEAMS),
+      kpi: {
+        covSinr10Pct: aisleIndices.length ? (cntGt10 / aisleIndices.length) * 100 : 0,
+        sinrP5Db: percentile(aisleSinr, 5),
+        sinrMedDb: percentile(aisleSinr, 50),
+        tputP5SingleMbps: throughputMbps(percentile(aisleSinr, 5), params.bandwidthMHz),
+        tputP5Agv30Mbps: throughputMbps(percentile(aisleSinr, 5), params.bandwidthMHz) / 10,
+        agv30PctGe5Mbps: aisleIndices.length ? (cntGe5 / aisleIndices.length) * 100 : 0,
+        computeMs: Math.round(performance.now() - t0),
+        modeLabel: `Kho cứu sóng (${patTag})`,
+        vehicleCount: params.vehicleCount,
+      },
+    };
+  }
+
+  // CHẾ ĐỘ TIÊU CHUẨN (Kho / Phân xưởng / Cảng)
   for (let idx = 0; idx < N; idx++) {
     if (inRack[idx]) continue;
     let bestS = -1;
@@ -727,10 +832,14 @@ function runSimulation(req: SimRequest): SimResult {
 
   const hasAB = activeAnts.some((a) => a.type === 'aislebeam');
   const hasMacro = activeAnts.some((a) => a.type === 'macro');
-  const hasSC = activeAnts.some((a) => a.type === 'ceiling');
-  const patTag = params.useCustomPattern && params.customPattern ? 'HFSS CSV' : params.taperMode === 'taperB' ? 'Taper B' : 'Đều v7';
+  const patTag =
+    params.useCustomPattern && params.customPattern
+      ? params.customPattern.name
+      : params.taperMode === 'taperB'
+        ? '7B Taper B'
+        : '7B Đều';
   const modeLabel =
-    hasAB && (hasSC || hasMacro)
+    hasAB && activeAnts.some((a) => a.type !== 'aislebeam')
       ? `Hỗn hợp (${nNodes} nút)`
       : hasAB
         ? `${nNodes} AisleBeam (${patTag})`
@@ -785,7 +894,7 @@ function runInspect(req: InspectRequest): PointInspectResult {
   let bestBeamIdx = 0;
   let totalOther = 0;
   const allRays: RayPath[] = [];
-  const tmpPow = new Float64Array(8);
+  const tmpPow = new Float64Array(N_BEAMS);
   const nodeBest: number[] = [];
 
   for (let j = 0; j < activeAnts.length; j++) {
@@ -794,7 +903,7 @@ function runInspect(req: InspectRequest): PointInspectResult {
     const rays: RayPath[] = [];
     computePointPowers(ant, fr, x, y, z, boxes, wallPlanes, floorPlane, aislePairs, params, tmpPow, rays);
 
-    const nB = ant.type === 'aislebeam' ? 8 : 1;
+    const nB = ant.type === 'aislebeam' ? N_BEAMS : 1;
     let maxP = 0;
     let maxB = 0;
     for (let b = 0; b < nB; b++) {
@@ -838,7 +947,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
   const req = ev.data;
   if (req.type === 'simulate') {
     const res = runSimulation(req);
-    self.postMessage({ type: 'simulate_done', result: res }, [
+    const transfers: Transferable[] = [
       res.inRack.buffer,
       res.aisleMask.buffer,
       res.rsrp.buffer,
@@ -846,7 +955,12 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>) => {
       res.throughput.buffer,
       res.srvNode.buffer,
       res.srvBeam.buffer,
-    ]);
+    ];
+    if (res.sinrBase) transfers.push(res.sinrBase.buffer);
+    if (res.sinrRescue) transfers.push(res.sinrRescue.buffer);
+    if (res.ceilPowers) transfers.push(res.ceilPowers.buffer);
+    if (res.beamPowers) transfers.push(res.beamPowers.buffer);
+    self.postMessage({ type: 'simulate_done', result: res }, transfers);
   } else if (req.type === 'inspect') {
     const res = runInspect(req);
     self.postMessage({ type: 'inspect_done', result: res });
